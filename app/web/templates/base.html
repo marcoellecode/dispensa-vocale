@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}Dispensa{% endblock %}</title>
+  <meta name="theme-color" content="#2E7D50" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101712" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Dispensa">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icon-180.png">
+  <link rel="icon" type="image/png" href="/static/icon-180.png">
+  <link rel="stylesheet" href="/static/style.css?v=1">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">
+      <img src="/static/icon-180.png" alt="" width="32" height="32">
+      <span>Dispensa</span>
+    </a>
+    <span class="today">{{ today_long }}</span>
+  </header>
+
+  <nav class="tabs" aria-label="Sezioni">
+    <a href="/" class="{{ 'on' if active == 'stock' }}" {{ 'aria-current=page' if active == 'stock' }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span>Dispensa</span>
+    </a>
+    <a href="/scadenze" class="{{ 'on' if active == 'expiring' }}" {{ 'aria-current=page' if active == 'expiring' }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>
+      <span>Scadenze</span>
+      {% if attention %}<b class="count" aria-label="{{ attention }} da controllare">{{ attention }}</b>{% endif %}
+    </a>
+    <a href="/aggiungi" class="add {{ 'on' if active == 'add' }}" {{ 'aria-current=page' if active == 'add' }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Aggiungi</span>
+    </a>
+    <a href="/impostazioni" class="{{ 'on' if active == 'settings' }}" {{ 'aria-current=page' if active == 'settings' }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      <span>Impostazioni</span>
+    </a>
+  </nav>
+
+  <main>
+    {% if flash %}
+    <p class="flash {{ flash.kind }}" role="status">{{ flash.text }}</p>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <script src="/static/app.js?v=1" defer></script>
+</body>
+</html>

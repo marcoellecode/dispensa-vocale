@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     backup_keep_days: int = 14
 
+    # Interfaccia web
+    web_enabled: bool = True
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
+
     @field_validator("telegram_allowed_chat_id", mode="before")
     @classmethod
     def _empty_chat_id(cls, v):

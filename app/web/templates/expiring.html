@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stamp_date, lot_actions %}
+{% block title %}Scadenze · Dispensa{% endblock %}
+{% block content %}
+<h1>In scadenza</h1>
+
+<nav class="segmented" aria-label="Periodo">
+  {% for g in ranges %}
+  <a href="/scadenze?giorni={{ g }}" class="{{ 'on' if g == giorni }}" {{ 'aria-current=true' if g == giorni }}>{{ g }} giorni</a>
+  {% endfor %}
+</nav>
+
+{% if not rows %}
+<div class="empty">
+  <p>Niente in scadenza nei prossimi {{ giorni }} giorni.</p>
+  {% if giorni < 30 %}<a class="btn" href="/scadenze?giorni=30">Guarda i prossimi 30 giorni</a>{% endif %}
+</div>
+{% else %}
+<ul class="lots">
+  {% for r in rows %}
+  {% set b = r.batch %}
+  <li class="lot">
+    <div class="lot-head">
+      {{ stamp_date(b.expiry_date, r.status, relative) }}
+      <a class="lot-name" href="/prodotto/{{ b.product_id }}">{{ b.product.display_name }}
+        <span class="muted">{{ b.quantity | qty }} {{ b.unit }}</span></a>
+    </div>
+    {{ lot_actions(b, '/scadenze?giorni=' ~ giorni) }}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

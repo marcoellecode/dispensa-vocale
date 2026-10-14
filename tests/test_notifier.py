@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import timedelta
 
 from app.db.models import NotificationLog
 from app.db.session import session_scope

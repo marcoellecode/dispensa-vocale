@@ -1,10 +1,10 @@
 # Compose da importare in CasaOS: App → "+" → "Install a customized app" → "Import".
-# 1) Sostituisci TUO-UTENTE-GITHUB (tutto minuscolo) nelle righe "image" e "icon".
-# 2) Compila TELEGRAM_BOT_TOKEN e OPENROUTER_API_KEY (puoi farlo anche dopo l'import, nei campi di CasaOS).
+# Compila TELEGRAM_BOT_TOKEN e OPENROUTER_API_KEY (puoi farlo anche dopo l'import, nei campi di CasaOS).
+# Interfaccia web: http://IP-DI-CASAOS:8080 (se la porta 8080 è occupata cambia solo "published").
 name: dispensa-vocale
 services:
   dispensa:
-    image: ghcr.io/TUO-UTENTE-GITHUB/dispensa-vocale:latest
+    image: ghcr.io/marcoellecode/dispensa-vocale:latest
     container_name: dispensa-vocale
     restart: unless-stopped
     environment:
@@ -25,6 +25,11 @@ services:
       BACKUP_KEEP_DAYS: "14"
       DATA_DIR: /data
       LOG_LEVEL: INFO
+      WEB_ENABLED: "true"
+    ports:
+      - target: 8080
+        published: "8080"
+        protocol: tcp
     volumes:
       - type: bind
         source: /DATA/AppData/dispensa-vocale
@@ -43,15 +48,18 @@ services:
 
 x-casaos:
   main: dispensa
-  author: TUO-UTENTE-GITHUB
+  index: /
+  port_map: "8080"
+  scheme: http
+  author: marcoellecode
   category: Home
   architectures:
     - amd64
     - arm64
-  icon: https://raw.githubusercontent.com/TUO-UTENTE-GITHUB/dispensa-vocale/main/casaos/icon.png
+  icon: https://raw.githubusercontent.com/marcoellecode/dispensa-vocale/main/casaos/icon.png
   title:
     en_US: Dispensa Vocale
   tagline:
-    en_US: Spesa a voce e avvisi di scadenza su Telegram
+    en_US: Spesa a voce su Telegram, dispensa sul web
   description:
-    en_US: Bot Telegram per registrare a voce la spesa con le date di scadenza e ricevere avvisi prima che i prodotti scadano. Nessuna interfaccia web, si usa da Telegram.
+    en_US: Bot Telegram per registrare a voce la spesa con le date di scadenza e ricevere avvisi prima che i prodotti scadano, con un'interfaccia web per consultare e modificare la dispensa.

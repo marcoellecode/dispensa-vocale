@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stamp_date, lot_actions, unit_select %}
+{% block title %}{{ product.display_name }} · Dispensa{% endblock %}
+{% block content %}
+<a class="back" href="/?cat={{ product.category_id }}">{{ product.category.icon }} {{ product.category.name }}</a>
+<h1>{{ product.display_name }}</h1>
+<p class="lead">
+  {% if lots %}In dispensa: <b>{{ totals }}</b>{% else %}Nessun lotto in dispensa{% endif %}
+  <br><span class="muted">Avviso {{ thresholds | alertdays }} giorni prima della scadenza
+  ({{ 'impostato per questo prodotto' if threshold_source == 'prodotto' else 'come la categoria' }})</span>
+</p>
+
+{% if lots %}
+<ul class="lots">
+  {% for l in lots %}
+  {% set b = l.batch %}
+  <li class="lot">
+    <div class="lot-head">
+      {{ stamp_date(b.expiry_date, l.status, relative) }}
+      <span class="lot-qty">{{ b.quantity | qty }} {{ b.unit }}{% if b.expiry_estimated %}<small> · data stimata</small>{% endif %}</span>
+    </div>
+    {{ lot_actions(b, '/prodotto/' ~ product.id) }}
+    <details class="edit">
+      <summary>Modifica lotto</summary>
+      <form method="post" action="/lotto/{{ b.id }}/modifica" class="grid">
+        <label>Quantità <input name="quantity" inputmode="decimal" value="{{ b.quantity | qty }}" required></label>
+        <label>Unità {{ unit_select('unit', b.unit) }}</label>
+        <label class="wide">Scadenza <input type="date" name="expiry" value="{{ b.expiry_date.isoformat() if b.expiry_date }}"></label>
+        <button class="btn primary wide">Salva lotto</button>
+      </form>
+    </details>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<section class="panel">
+  <h2>Aggiungi un lotto</h2>
+  <form method="post" action="/prodotto/{{ product.id }}/lotto" class="grid">
+    <label>Quantità <input name="quantity" inputmode="decimal" value="1" required></label>
+    <label>Unità {{ unit_select('unit', product.default_unit) }}</label>
+    <label class="wide">Scadenza <input type="date" name="expiry"></label>
+    <button class="btn primary wide">Aggiungi lotto</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Dati del prodotto</h2>
+  <form method="post" action="/prodotto/{{ product.id }}/modifica" class="grid">
+    <label class="wide">Nome <input name="name" value="{{ product.display_name }}" required></label>
+    <label class="wide">Categoria
+      <select name="category_id">
+        {% for c in categories %}<option value="{{ c.id }}" {{ 'selected' if c.id == product.category_id }}>{{ c.icon }} {{ c.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <fieldset class="wide">
+      <legend>Avviso di scadenza</legend>
+      <label class="radio"><input type="radio" name="alert_mode" value="inherit" {{ 'checked' if not product.alert_days }}>
+        Come la categoria ({{ product.category.alert_days_list | alertdays }} giorni prima)</label>
+      <label class="radio"><input type="radio" name="alert_mode" value="custom" {{ 'checked' if product.alert_days }}>
+        Personalizzato:</label>
+      <input name="alert_days" value="{{ product.alert_days_list | alertdays if product.alert_days }}" placeholder="es. 3,1"
+             aria-label="Giorni di preavviso, separati da virgola" inputmode="numeric" data-enable-for="custom">
+    </fieldset>
+    <button class="btn primary wide">Salva prodotto</button>
+  </form>
+</section>
+
+<form method="post" action="/prodotto/{{ product.id }}/elimina" class="danger"
+      data-confirm="Eliminare {{ product.display_name }} e tutti i suoi lotti? Non si può annullare.">
+  <button class="btn danger">Elimina prodotto</button>
+  <span class="muted">Per correggere un errore: cancella il prodotto e tutta la sua storia.</span>
+</form>
+{% endblock %}

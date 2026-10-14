@@ -184,6 +184,80 @@ def remove_from_product(
     return affected
 
 
+def update_batch(session: Session, batch: Batch, quantity: float, unit: str, expiry: date | None) -> None:
+    """Modifica manuale di un lotto. Se cambia la scadenza gli avvisi ripartono da capo."""
+    from app.db.models import NotificationLog, Snooze
+
+    if batch.status != ACTIVE:
+        raise InventoryError("Lotto già chiuso")
+    if quantity < 0:
+        raise InventoryError("La quantità non può essere negativa")
+    if expiry != batch.expiry_date:
+        session.query(NotificationLog).filter(NotificationLog.batch_id == batch.id).delete()
+        session.query(Snooze).filter(Snooze.batch_id == batch.id).delete()
+        batch.expiry_date = expiry
+        batch.expiry_estimated = False
+    batch.unit = unit
+    if quantity == 0:
+        close_batch(batch, CONSUMED)
+    else:
+        batch.quantity = quantity
+    session.flush()
+
+
+def delete_product(session: Session, product: Product) -> None:
+    """Elimina un prodotto con tutti i suoi lotti e la loro storia (per correggere errori)."""
+    for b in list(session.scalars(select(Batch).where(Batch.product_id == product.id))):
+        session.delete(b)
+    session.flush()
+    session.delete(product)
+    session.flush()
+
+
+@dataclass
+class ManualAddResult:
+    product: Product
+    batch: Batch
+    merged: bool
+    created_product: bool
+    estimated: bool
+
+
+def add_manual(
+    session: Session,
+    name: str,
+    quantity: float,
+    unit: str,
+    expiry: date | None,
+    category_name: str,
+    today: date,
+    estimate_if_missing: bool = True,
+) -> ManualAddResult:
+    """Aggiunta dal web: riusa il prodotto se il nome corrisponde con certezza, altrimenti lo crea."""
+    from datetime import timedelta
+
+    from app.services.reconcile import load_catalog, match_name
+
+    if quantity <= 0:
+        raise InventoryError("La quantità deve essere maggiore di zero")
+    m = match_name(name, load_catalog(session))
+    created = False
+    if m.kind == "sure" and m.product_id:
+        product = session.get(Product, m.product_id)
+    else:
+        before = session.scalar(select(Product.id).where(Product.name == normalize(name)))
+        product = get_or_create_product(session, name, category_name, unit)
+        created = before is None
+    estimated = False
+    if expiry is None and estimate_if_missing:
+        shelf = product.category.default_shelf_days if product.category else None
+        if shelf:
+            expiry = today + timedelta(days=shelf)
+            estimated = True
+    batch, merged = add_batch(session, product, quantity, unit, expiry, estimated, today)
+    return ManualAddResult(product, batch, merged, created, estimated)
+
+
 # ---------- soglie e stato ----------
 
 def effective_thresholds(session: Session, product: Product) -> list[int]:

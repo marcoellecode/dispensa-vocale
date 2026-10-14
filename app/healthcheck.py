@@ -5,10 +5,19 @@ from __future__ import annotations
 import sqlite3
 import sys
 import time
+import urllib.request
 
 from app.config import get_settings
 
 MAX_HEARTBEAT_AGE = 600  # secondi
+
+
+def _web_ok(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+            return r.status == 200
+    except OSError:
+        return False
 
 
 def main() -> int:
@@ -27,6 +36,9 @@ def main() -> int:
         return 1
     if age > MAX_HEARTBEAT_AGE:
         print(f"Heartbeat vecchio di {int(age)} s")
+        return 1
+    if settings.web_enabled and not _web_ok(settings.web_port):
+        print("Interfaccia web non raggiungibile")
         return 1
     print("ok")
     return 0

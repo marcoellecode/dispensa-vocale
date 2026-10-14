@@ -1,0 +1,25 @@
+{% macro stamp_date(d, status, rel) -%}
+<span class="stamp s-{{ status }}" title="{{ STATUS_LABEL[status] }}">
+  <span class="ink">{{ d | stamp }}</span>
+  <span class="rel">{{ rel(d) }}</span>
+</span>
+{%- endmacro %}
+
+{% macro lot_actions(batch, next) -%}
+<div class="actions">
+  {% if batch.unit in ('pz', 'conf') and batch.quantity > 1 %}
+  <form method="post" action="/lotto/{{ batch.id }}/meno"><input type="hidden" name="next" value="{{ next }}">
+    <button class="btn">−1</button></form>
+  {% endif %}
+  <form method="post" action="/lotto/{{ batch.id }}/finito"><input type="hidden" name="next" value="{{ next }}">
+    <button class="btn">Finito</button></form>
+  <form method="post" action="/lotto/{{ batch.id }}/buttato"><input type="hidden" name="next" value="{{ next }}">
+    <button class="btn quiet">Buttato</button></form>
+</div>
+{%- endmacro %}
+
+{% macro unit_select(name, selected) -%}
+<select name="{{ name }}" aria-label="Unità">
+  {% for u in UNITS %}<option value="{{ u }}" {{ 'selected' if u == selected }}>{{ u }}</option>{% endfor %}
+</select>
+{%- endmacro %}

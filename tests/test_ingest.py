@@ -177,7 +177,7 @@ def test_correction_keeps_previous_decisions(db):
 
 
 def test_supersede_and_expire(db, today):
-    from datetime import datetime, timedelta
+    from datetime import datetime
 
     a = _draft_with([])
     b = _draft_with([])

@@ -42,7 +42,10 @@ Per correggere scrivi o detta cosa cambiare: <i>«la mozzarella scade il 18, tog
 /soglie – preavvisi; <code>/soglie default 3,1</code> · <code>/soglie latticini 5,2</code>
 /orario HH:MM – ora del riepilogo giornaliero
 /costi – spesa API del mese
-/export – file CSV dell'inventario"""
+/export – file CSV dell'inventario
+
+<b>Interfaccia web</b>
+Dal browser, in casa o via Tailscale: <code>http://IP-DEL-SERVER:8080</code>"""
 
 
 def letter(i: int) -> str:

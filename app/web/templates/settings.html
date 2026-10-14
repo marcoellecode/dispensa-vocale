@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Impostazioni · Dispensa{% endblock %}
+{% block content %}
+<h1>Impostazioni</h1>
+
+<section class="panel">
+  <h2>Riepilogo su Telegram</h2>
+  <form method="post" action="/impostazioni/orario" class="inline">
+    <label>Ogni giorno alle <input type="time" name="notify_time" value="{{ '%02d:%02d' % (notify_time.hour, notify_time.minute) }}" required></label>
+    <button class="btn primary">Salva orario</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Avvisi di scadenza</h2>
+  <p class="muted">Quanti giorni prima della scadenza ricevere l'avviso. Puoi indicarne più di uno, separati da virgola: <b>3,1</b> avvisa 3 giorni prima e poi il giorno prima. Il giorno della scadenza l'avviso arriva sempre.</p>
+  <form method="post" action="/impostazioni/soglie">
+    <table class="thresholds">
+      <tbody>
+        {% for c in categories %}
+        <tr>
+          <th scope="row"><label for="th-{{ c.id }}"><span aria-hidden="true">{{ c.icon }}</span> {{ c.name }}</label></th>
+          <td><input id="th-{{ c.id }}" name="cat_{{ c.id }}" value="{{ c.alert_days_list | alertdays }}" inputmode="numeric" required></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <button class="btn primary">Salva avvisi</button>
+  </form>
+  {% if overrides %}
+  <h3>Prodotti con avviso personalizzato</h3>
+  <ul class="plain">
+    {% for p in overrides %}<li><a href="/prodotto/{{ p.id }}">{{ p.display_name }}</a>: {{ p.alert_days_list | alertdays }} giorni</li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Costi e dati</h2>
+  <p>Spesa API stimata di {{ month }}: <b>{{ '%.4f' % cost }} $</b> <span class="muted">({{ cost_count }} {{ 'elaborazione' if cost_count == 1 else 'elaborazioni' }})</span></p>
+  <a class="btn" href="/export.csv" download>Scarica la dispensa in CSV</a>
+</section>
+{% endblock %}

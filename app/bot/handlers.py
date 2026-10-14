@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
-from datetime import datetime
 from html import escape
 
 from rapidfuzz import fuzz, process
-from sqlalchemy import func, select
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -19,11 +15,11 @@ from app.bot import flows, render
 from app.bot.common import restricted, safe_edit
 from app.bot.flows import AWAITING
 from app.config import get_settings
-from app.db.models import Draft, Product
+from app.db.models import Product
 from app.db.session import session_scope
-from app.services import drafts, inventory, settings_store
+from app.services import drafts, inventory, reports, settings_store
 from app.services.dates import MONTH_NAMES, format_alert_days, parse_alert_days
-from app.services.inventory import InventoryError, fmt_qty
+from app.services.inventory import InventoryError
 from app.services.reconcile import search_products
 
 log = logging.getLogger(__name__)
@@ -241,12 +237,8 @@ async def cmd_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @restricted
 async def cmd_costs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     now = clock.naive_now()
-    month_start = datetime(now.year, now.month, 1)
     with session_scope() as s:
-        total, count = s.execute(
-            select(func.coalesce(func.sum(Draft.cost_usd), 0.0), func.count(Draft.id))
-            .where(Draft.created_at >= month_start, Draft.cost_usd > 0)
-        ).one()
+        total, count = reports.month_cost(s, now)
     await update.effective_message.reply_text(
         f"💰 Spesa API stimata di {MONTH_NAMES[now.month - 1]}: <b>{total:.4f} $</b> ({count} elaborazioni)"
     )
@@ -254,19 +246,8 @@ async def cmd_costs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 @restricted
 async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow(["prodotto", "categoria", "quantità", "unità", "scadenza", "stimata", "acquistato_il"])
     with session_scope() as s:
-        rows = 0
-        for b in inventory.active_batches(s):
-            writer.writerow([
-                b.product.display_name, b.product.category.name, fmt_qty(b.quantity).replace(".", ","),
-                b.unit, b.expiry_date.isoformat() if b.expiry_date else "",
-                "sì" if b.expiry_estimated else "no", b.purchased_at.isoformat(),
-            ])
-            rows += 1
-    data = buf.getvalue().encode("utf-8-sig")
+        data, rows = reports.inventory_csv(s)
     name = f"dispensa-{clock.today():%Y%m%d}.csv"
     await update.effective_message.reply_document(document=data, filename=name,
                                                   caption=f"📄 {rows} lotti attivi")

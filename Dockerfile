@@ -23,4 +23,5 @@ RUN chmod 755 /usr/local/bin/docker-entrypoint.sh && mkdir -p /data
 # L'entrypoint parte come root solo per sistemare i permessi di /data,
 # poi esegue l'app come utente PUID:PGID (default 1000:1000).
 ENTRYPOINT ["docker-entrypoint.sh"]
+EXPOSE 8080
 CMD ["python", "-m", "app.main"]

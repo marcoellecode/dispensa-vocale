@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unit_select %}
+{% block title %}Aggiungi · Dispensa{% endblock %}
+{% block content %}
+<h1>Aggiungi alla dispensa</h1>
+
+{% if values.error %}<p class="flash error" role="alert">{{ values.error }}</p>{% endif %}
+
+<form method="post" action="/aggiungi" class="grid panel" id="add-form">
+  <label class="wide">Prodotto
+    <input name="name" list="products" value="{{ values.name or '' }}" required autocomplete="off"
+           placeholder="es. mozzarella" {{ 'autofocus' if not values.name }}>
+  </label>
+  <datalist id="products">
+    {% for p in products %}<option value="{{ p.name }}">{% endfor %}
+  </datalist>
+  <p class="hint wide" id="known-hint" hidden>Già in dispensa: verrà aggiunto un nuovo lotto.</p>
+
+  <label>Quantità <input name="quantity" inputmode="decimal" value="{{ values.quantity or '1' }}" required></label>
+  <label>Unità {{ unit_select('unit', values.unit or 'pz') }}</label>
+
+  <label class="wide">Scadenza <input type="date" name="expiry" value="{{ values.expiry or '' }}"></label>
+  <p class="hint wide">Senza data, la scadenza viene stimata dalla categoria (es. 5 giorni per frutta e verdura).</p>
+
+  <label class="wide">Categoria
+    <select name="category_id" id="category">
+      {% for c in categories %}
+      <option value="{{ c.id }}" {{ 'selected' if (values.category_id and c.id == values.category_id) or (not values.category_id and c.name == 'Altro') }}>{{ c.icon }} {{ c.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+
+  <label class="check wide"><input type="checkbox" name="another" value="1" {{ 'checked' if values.another or request.query_params.get('altro') }}>
+    Dopo il salvataggio, aggiungi un altro prodotto</label>
+
+  <button class="btn primary wide">Aggiungi alla dispensa</button>
+</form>
+
+<script type="application/json" id="known-products">{{ products | tojson }}</script>
+{% endblock %}

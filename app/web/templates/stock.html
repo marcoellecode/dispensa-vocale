@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stamp_date %}
+{% block content %}
+<form class="search" method="get" action="/" role="search">
+  <input type="search" name="q" value="{{ q }}" placeholder="Cerca un prodotto" aria-label="Cerca un prodotto"
+         autocomplete="off">
+  {% if cat is not none %}<input type="hidden" name="cat" value="{{ cat }}">{% endif %}
+</form>
+
+{% if categories|length > 1 %}
+<div class="chips" role="list">
+  <a role="listitem" href="/{{ '?q=' ~ q if q }}" class="chip {{ 'on' if cat is none }}">Tutto</a>
+  {% for c in categories %}
+  <a role="listitem" href="/?cat={{ c.id }}{{ '&q=' ~ q if q }}" class="chip {{ 'on' if cat == c.id }}">{{ c.icon }} {{ c.name }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if counts.scaduto or counts.urgente %}
+<a class="alert" href="/scadenze">
+  {% if counts.scaduto %}<span><b>{{ counts.scaduto }}</b> {{ 'prodotto scaduto' if counts.scaduto == 1 else 'prodotti scaduti' }}</span>{% endif %}
+  {% if counts.urgente %}<span><b>{{ counts.urgente }}</b> da consumare subito</span>{% endif %}
+</a>
+{% endif %}
+
+{% if not groups %}
+  {% if q or cat is not none %}
+  <div class="empty">
+    <p>Nessun prodotto trovato{{ ' per «' ~ q ~ '»' if q }}.</p>
+    <a class="btn" href="/">Mostra tutta la dispensa</a>
+    {% if q %}<a class="btn primary" href="/aggiungi?nome={{ q | urlencode }}">Aggiungi «{{ q }}»</a>{% endif %}
+  </div>
+  {% else %}
+  <div class="empty">
+    <p>La dispensa è vuota.</p>
+    <p class="muted">Manda un vocale al bot con la spesa, oppure aggiungi un prodotto da qui.</p>
+    <a class="btn primary" href="/aggiungi">Aggiungi un prodotto</a>
+  </div>
+  {% endif %}
+{% endif %}
+
+{% for g in groups %}
+<section class="shelf">
+  <h2><span aria-hidden="true">{{ g.category.icon }}</span> {{ g.category.name }} <small>{{ g.rows|length }}</small></h2>
+  <ul class="rows">
+    {% for r in g.rows %}
+    <li>
+      <a class="row" href="/prodotto/{{ r.product.id }}">
+        <span class="what">
+          <span class="name">{{ r.product.display_name }}</span>
+          <span class="muted">{{ r.totals }}{% if r.lots > 1 %} in {{ r.lots }} lotti{% endif %}</span>
+        </span>
+        {{ stamp_date(r.nearest, r.status, relative) }}
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endfor %}
+{% endblock %}

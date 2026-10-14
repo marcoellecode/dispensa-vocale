@@ -1,7 +1,7 @@
 [project]
 name = "dispensa-vocale"
-version = "1.0.0"
-description = "Inventario della dispensa con inserimento vocale e avvisi di scadenza via Telegram"
+version = "1.1.0"
+description = "Inventario della dispensa con inserimento vocale via Telegram, interfaccia web e avvisi di scadenza"
 requires-python = ">=3.12"
 dependencies = [
     "python-telegram-bot[job-queue]==22.8",
@@ -11,10 +11,14 @@ dependencies = [
     "SQLAlchemy==2.1.4",
     "alembic==1.20.0",
     "rapidfuzz==3.14.6",
+    "fastapi==0.143.1",
+    "uvicorn==0.53.0",
+    "Jinja2==3.1.6",
+    "python-multipart==0.0.32",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

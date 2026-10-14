@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import date
+
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -56,9 +56,11 @@ def test_backup_and_retention(db, tmp_path):
     assert conn.execute("select count(*) from category").fetchone()[0] == 13
 
 
-def test_healthcheck(db):
+def test_healthcheck(db, monkeypatch):
     from app import healthcheck
 
+    monkeypatch.setenv("WEB_ENABLED", "false")
+    get_settings.cache_clear()
     s = get_settings()
     assert healthcheck.main() == 1  # niente heartbeat
     s.heartbeat_path.write_text(str(int(time.time())))

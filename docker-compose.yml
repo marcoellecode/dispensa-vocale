@@ -7,7 +7,9 @@ services:
     env_file: .env
     volumes:
       - ./data:/data
-    # Nessuna sezione "ports": il bot comunica solo in uscita (long polling).
+    ports:
+      # Interfaccia web: http://IP-DEL-SERVER:8080 (cambia il numero a sinistra se la porta è occupata)
+      - "8080:8080"
     healthcheck:
       test: ["CMD", "python", "-m", "app.healthcheck"]
       interval: 5m

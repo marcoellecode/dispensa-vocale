@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import signal
 import sys
 
 from telegram import BotCommand, LinkPreviewOptions, Update
@@ -112,6 +114,68 @@ def build_application(settings: Settings) -> Application:
     return app
 
 
+async def run_bot(app: Application, stop: asyncio.Event) -> None:
+    """Avvia il bot; se Telegram non è raggiungibile riprova senza fermare l'interfaccia web."""
+    delay = 5
+    while not stop.is_set():
+        try:
+            await app.initialize()
+            break
+        except Exception as exc:  # rete assente, DNS, token errato…
+            log.error("Bot non avviato (%s): nuovo tentativo tra %ss", exc, delay)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+            delay = min(delay * 2, 300)
+    if stop.is_set():
+        return
+    try:
+        await post_init(app)
+        await app.start()
+        await app.updater.start_polling(
+            allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
+            drop_pending_updates=False,
+            bootstrap_retries=-1,
+        )
+        await stop.wait()
+    finally:
+        if app.updater and app.updater.running:
+            await app.updater.stop()
+        if app.running:
+            await app.stop()
+        await app.shutdown()
+
+
+async def run(settings: Settings) -> None:
+    app = build_application(settings)
+    stop = asyncio.Event()
+
+    if not settings.web_enabled:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        await run_bot(app, stop)
+        return
+
+    import uvicorn
+
+    from app.web.server import create_app
+
+    web = create_app(telegram_app=app)
+    server = uvicorn.Server(uvicorn.Config(
+        web, host=settings.web_host, port=settings.web_port,
+        log_config=None, access_log=False, proxy_headers=False, server_header=False,
+    ))
+    bot_task = asyncio.create_task(run_bot(app, stop), name="bot")
+    log.info("Interfaccia web su http://%s:%s", settings.web_host, settings.web_port)
+    try:
+        await server.serve()  # gestisce SIGINT/SIGTERM e ritorna quando il container si ferma
+    finally:
+        stop.set()
+        await bot_task
+
+
 def main() -> None:
     settings = get_settings()
     setup_logging(
@@ -128,13 +192,8 @@ def main() -> None:
         log.warning("TELEGRAM_ALLOWED_CHAT_ID non impostato: scrivi /start al bot per conoscere il tuo chat_id")
 
     prepare_database(settings)
-    app = build_application(settings)
-    log.info("Avvio polling (STT=%s, LLM=%s)", settings.stt_model, settings.llm_model)
-    app.run_polling(
-        allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
-        drop_pending_updates=False,
-        bootstrap_retries=-1,  # se la rete non è ancora pronta all'avvio, riprova invece di uscire
-    )
+    log.info("Avvio (STT=%s, LLM=%s)", settings.stt_model, settings.llm_model)
+    asyncio.run(run(settings))
 
 
 if __name__ == "__main__":
