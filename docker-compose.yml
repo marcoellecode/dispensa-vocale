@@ -1,0 +1,21 @@
+services:
+  dispensa:
+    build: .
+    image: dispensa-vocale:latest
+    container_name: dispensa
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    # Nessuna sezione "ports": il bot comunica solo in uscita (long polling).
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 5m
+      timeout: 10s
+      start_period: 1m
+      retries: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

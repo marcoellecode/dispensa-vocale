@@ -1,0 +1,518 @@
+"""Test end-to-end degli handler Telegram con bot e AI simulati."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import date, timedelta
+from html.parser import HTMLParser
+
+import pytest
+
+from app.ai.client import AIError
+from app.bot import callbacks, handlers, jobs
+from app.db.models import Batch, Draft, Product
+from app.db.session import session_scope
+from app.services import drafts, inventory
+from app.services.ingest import Pipeline
+from tests.conftest import TODAY
+from tests.fakes import (
+    FakeBot,
+    FakeMessage,
+    FakeQuery,
+    FakeStructurer,
+    FakeTranscriber,
+    FakeVoice,
+    item,
+    make_context,
+    make_update,
+)
+
+CHAT = 4242
+ALLOWED_TAGS = {"b", "i", "s", "code"}
+
+
+class _TagChecker(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        assert tag in ALLOWED_TAGS, f"tag non ammesso: {tag}"
+        self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.stack and self.stack.pop() == tag, f"tag non bilanciato: {tag}"
+
+
+def assert_valid_html(text: str):
+    p = _TagChecker()
+    p.feed(text)
+    p.close()
+    assert not p.stack, f"tag non chiusi: {p.stack}"
+    assert len(text) <= 4096
+
+
+@pytest.fixture
+def bot():
+    return FakeBot()
+
+
+@pytest.fixture
+def ctx(bot):
+    structurer = FakeStructurer()
+    transcriber = FakeTranscriber()
+    pipe = Pipeline(transcriber, structurer, 0.7, 600)
+    return make_context(bot, pipe)
+
+
+def all_texts(bot):
+    return [e["text"] for e in bot.edits] + [s["text"] for s in bot.sent]
+
+
+def last_markup_callbacks(markup):
+    return [b.callback_data for row in markup.inline_keyboard for b in row] if markup else []
+
+
+def current_draft():
+    with session_scope() as s:
+        d = drafts.current_review(s)
+        return (d.id, d.telegram_message_id) if d else (None, None)
+
+
+async def send_text(bot, ctx, text, reply_to=None, chat=CHAT):
+    msg = FakeMessage(bot, chat, text=text, reply_to=reply_to)
+    await handlers.on_text(make_update(chat, message=msg), ctx)
+    return msg
+
+
+async def press(bot, ctx, data, message=None):
+    message = message or FakeMessage(bot, CHAT, text="", message_id=1)
+    q = FakeQuery(bot, message, data)
+    await callbacks.on_callback(make_update(CHAT, query=q), ctx)
+    return q
+
+
+# ---------- inserimento e conferma ----------
+
+async def test_text_to_draft_to_save(db, today, bot, ctx):
+    ctx.bot_data["pipeline"].structurer.extractions = [[
+        item("mozzarella", "2026-10-15", 2, category="Latticini e formaggi"),
+        item("banana", None, 4, category="Frutta e verdura"),
+    ]]
+    await send_text(bot, ctx, "mozzarella due pezzi al 15, quattro banane")
+    draft_id, mid = current_draft()
+    assert draft_id
+    edit = bot.edits[-1]
+    assert edit["message_id"] == mid
+    assert "Bozza spesa (2 voci)" in edit["text"]
+    assert "🆕 Mozzarella · 2 pz · 15/10 · Latticini e formaggi" in edit["text"]
+    assert "17/10 (stimata)" in edit["text"]
+    assert last_markup_callbacks(edit["markup"])[:3] == [f"d:save:{draft_id}", f"d:fix:{draft_id}",
+                                                         f"d:cancel:{draft_id}"]
+
+    q = await press(bot, ctx, f"d:save:{draft_id}")
+    assert "Salvati 2 lotti" in q.edited[-1]["text"]
+    with session_scope() as s:
+        assert s.query(Batch).count() == 2
+        assert s.get(Draft, draft_id).status == drafts.CONFIRMED
+        assert s.get(Draft, draft_id).cost_usd > 0
+
+    q = await press(bot, ctx, f"d:save:{draft_id}")
+    assert q.answers[-1][0] == "Questa bozza non è più attiva."
+    for t in all_texts(bot):
+        assert_valid_html(t)
+
+
+async def test_voice_pipeline_with_real_ffmpeg(db, today, bot, ctx, tmp_path):
+    src = tmp_path / "voice.ogg"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                    "-c:a", "libopus", str(src)], check=True)
+    pipe = ctx.bot_data["pipeline"]
+    pipe.structurer.extractions = [[item("mozzarella", "2026-10-15", 2, category="Latticini e formaggi")]]
+    msg = FakeMessage(bot, CHAT, voice=FakeVoice(src, duration=3))
+    await handlers.on_voice(make_update(CHAT, message=msg), ctx)
+
+    assert len(pipe.transcriber.calls) == 1
+    path, seconds, prompt = pipe.transcriber.calls[0]
+    assert path.suffix == ".mp3" and 2.5 < seconds < 3.5
+    assert pipe.structurer.seen_text == ["mozzarella due pezzi scade il quindici"]
+    draft_id, _ = current_draft()
+    with session_scope() as s:
+        d = s.get(Draft, draft_id)
+        assert d.input_type == "voice" and d.transcript.startswith("mozzarella")
+        audio = d.audio_path
+    assert "🗣" in bot.edits[-1]["text"]
+
+    await press(bot, ctx, f"d:save:{draft_id}")
+    from pathlib import Path
+
+    assert not Path(audio).exists() and not Path(audio).with_suffix(".mp3").exists()
+
+
+async def test_voice_too_long_rejected(db, today, bot, ctx, tmp_path):
+    msg = FakeMessage(bot, CHAT, voice=FakeVoice(tmp_path / "x.ogg", duration=11 * 60))
+    await handlers.on_voice(make_update(CHAT, message=msg), ctx)
+    assert "troppo lungo" in msg.replies[-1]["text"]
+    assert current_draft() == (None, None)
+
+
+async def test_silent_voice(db, today, bot, ctx, tmp_path):
+    src = tmp_path / "silence.ogg"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                    "-t", "3", "-c:a", "libopus", str(src)], check=True)
+    msg = FakeMessage(bot, CHAT, voice=FakeVoice(src, duration=3))
+    await handlers.on_voice(make_update(CHAT, message=msg), ctx)
+    assert "Non ho sentito nulla" in bot.edits[-1]["text"]
+    assert ctx.bot_data["pipeline"].transcriber.calls == []
+
+
+async def test_new_message_supersedes_draft(db, today, bot, ctx):
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("pane", None, category="Pane e prodotti da forno")],
+                                                        [item("latte", None, category="Latticini e formaggi")]]
+    await send_text(bot, ctx, "pane")
+    first, first_mid = current_draft()
+    await send_text(bot, ctx, "latte")
+    second, _ = current_draft()
+    assert first != second
+    assert any(e["message_id"] == first_mid and "sostituita" in e["text"] for e in bot.edits)
+
+
+async def test_no_items_found(db, today, bot, ctx):
+    ctx.bot_data["pipeline"].structurer.extractions = [[]]
+    await send_text(bot, ctx, "che bella giornata")
+    assert "Non ho trovato prodotti" in bot.edits[-1]["text"]
+    assert current_draft() == (None, None)
+
+
+# ---------- correzioni ----------
+
+async def test_correction_via_button(db, today, bot, ctx):
+    st = ctx.bot_data["pipeline"].structurer
+    st.extractions = [[item("mozzarella", "2026-10-15", 2, category="Latticini e formaggi"),
+                       item("banana", None, 4, category="Frutta e verdura")]]
+    st.corrections = [[item("mozzarella", "2026-10-18", 2, category="Latticini e formaggi")]]
+    await send_text(bot, ctx, "spesa")
+    draft_id, old_mid = current_draft()
+
+    await press(bot, ctx, f"d:fix:{draft_id}")
+    assert ctx.chat_data["awaiting"] == ("fix", draft_id)
+    assert "Scrivi o detta la correzione" in bot.sent[-1]["text"]
+
+    await send_text(bot, ctx, "la mozzarella scade il 18, togli le banane")
+    sent_items, correction = st.seen_corrections[0]
+    assert correction == "la mozzarella scade il 18, togli le banane"
+    assert [i["name"] for i in sent_items] == ["mozzarella", "banana"]
+    assert sent_items[1]["expiry_date"] is None  # stimata → null per l'LLM
+
+    same_id, new_mid = current_draft()
+    assert same_id == draft_id and new_mid != old_mid
+    assert any(e["message_id"] == old_mid and "aggiornata" in e["text"] for e in bot.edits)
+    new_text = [e["text"] for e in bot.edits if e["message_id"] == new_mid][-1]
+    assert "Bozza spesa (1 voce)" in new_text and "18/10" in new_text
+    assert "awaiting" not in ctx.chat_data
+
+
+async def test_correction_via_reply(db, today, bot, ctx):
+    st = ctx.bot_data["pipeline"].structurer
+    st.extractions = [[item("pane", None, category="Pane e prodotti da forno")]]
+    st.corrections = [[item("pane", None, 2, category="Pane e prodotti da forno")]]
+    await send_text(bot, ctx, "pane")
+    draft_id, mid = current_draft()
+    reply_to = FakeMessage(bot, CHAT, text="bozza", message_id=mid)
+    await send_text(bot, ctx, "sono due", reply_to=reply_to)
+    assert st.seen_corrections and st.seen_corrections[0][1] == "sono due"
+
+
+async def test_correction_error_keeps_draft(db, today, bot, ctx):
+    st = ctx.bot_data["pipeline"].structurer
+    st.extractions = [[item("pane", None, category="Pane e prodotti da forno")]]
+
+    async def boom(*a, **k):
+        raise AIError("Strutturazione: errore 500")
+
+    st.correct = boom
+    await send_text(bot, ctx, "pane")
+    draft_id, _ = current_draft()
+    ctx.chat_data["awaiting"] = ("fix", draft_id)
+    await send_text(bot, ctx, "togli tutto")
+    assert "La bozza precedente resta valida" in bot.edits[-1]["text"]
+    assert current_draft()[0] == draft_id
+
+
+# ---------- match probabili ----------
+
+async def test_probable_buttons(db, today, bot, ctx):
+    with session_scope() as s:
+        p = inventory.get_or_create_product(s, "latte intero", "Latticini e formaggi", "pz")
+        inventory.add_batch(s, p, 2, "pz", date(2026, 10, 14), False, TODAY)
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("latte", "2026-10-22", category="Latticini e formaggi")]]
+    await send_text(bot, ctx, "latte al 22")
+    draft_id, _ = current_draft()
+    text, markup = bot.edits[-1]["text"], bot.edits[-1]["markup"]
+    assert "≈ Latte intero?" in text
+    assert f"d:yes:{draft_id}:0" in last_markup_callbacks(markup)
+
+    q = await press(bot, ctx, f"d:save:{draft_id}")
+    assert q.answers[-1][1] is True  # alert: rispondi prima
+
+    q = await press(bot, ctx, f"d:yes:{draft_id}:0")
+    assert "➕ Latte intero" in q.edited[-1]["text"]
+    assert "già presenti: 2 pz (14/10) → totale 3" in q.edited[-1]["text"]
+    q = await press(bot, ctx, f"d:save:{draft_id}")
+    assert "Salvati 1 lotto" in q.edited[-1]["text"]
+    with session_scope() as s:
+        assert s.query(Product).count() == 1
+
+
+async def test_consume_by_voice_text(db, today, bot, ctx):
+    # Criterio 10: "ho finito il latte" → consumo FEFO dopo conferma
+    with session_scope() as s:
+        p = inventory.get_or_create_product(s, "latte intero", "Latticini e formaggi", "pz")
+        a, _ = inventory.add_batch(s, p, 1, "pz", date(2026, 10, 18), False, TODAY)
+        b, _ = inventory.add_batch(s, p, 1, "pz", date(2026, 10, 14), False, TODAY)
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("latte intero", None, action="consume",
+                                                             category="Latticini e formaggi")]]
+    await send_text(bot, ctx, "ho finito il latte")
+    assert "➖ Consumo: Latte intero · 1 pz (lotto 14/10)" in bot.edits[-1]["text"]
+    assert bot.edits[-1]["text"].startswith("<b>📝 Bozza (1 voce)</b>")
+    draft_id, _ = current_draft()
+    await press(bot, ctx, f"d:save:{draft_id}")
+    with session_scope() as s:
+        assert s.get(Batch, b.id).status == inventory.CONSUMED
+        assert s.get(Batch, a.id).status == inventory.ACTIVE
+
+
+# ---------- errori e nuovo tentativo ----------
+
+async def test_error_then_retry(db, today, bot, ctx):
+    st = ctx.bot_data["pipeline"].structurer
+    calls = {"n": 0}
+    original = st.extract
+
+    async def flaky(text, c):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise AIError("Strutturazione: servizio non raggiungibile (APIConnectionError)")
+        return await original(text, c)
+
+    st.extract = flaky
+    st.extractions = [[item("pane", None, category="Pane e prodotti da forno")]]
+    await send_text(bot, ctx, "pane")
+    assert "Non sono riuscito" in bot.edits[-1]["text"]
+    with session_scope() as s:
+        d = s.query(Draft).one()
+        assert d.status == drafts.ERROR
+        draft_id = d.id
+    assert last_markup_callbacks(bot.edits[-1]["markup"]) == [f"d:retry:{draft_id}", f"d:cancel:{draft_id}"]
+
+    await press(bot, ctx, f"d:retry:{draft_id}")
+    with session_scope() as s:
+        assert s.get(Draft, draft_id).status == drafts.REVIEW
+    assert "Bozza spesa" in bot.edits[-1]["text"]
+
+
+async def test_cancel_button_and_command(db, today, bot, ctx):
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("pane", None, category="Pane e prodotti da forno")]] * 2
+    await send_text(bot, ctx, "pane")
+    draft_id, _ = current_draft()
+    q = await press(bot, ctx, f"d:cancel:{draft_id}")
+    assert q.edited[-1]["text"] == "❌ Bozza annullata."
+    await send_text(bot, ctx, "pane")
+    msg = FakeMessage(bot, CHAT, text="/annulla")
+    await handlers.cmd_cancel(make_update(CHAT, message=msg), ctx)
+    assert msg.replies[-1]["text"] == "❌ Bozza annullata."
+    assert current_draft() == (None, None)
+
+
+# ---------- sicurezza ----------
+
+async def test_unauthorized_chat_ignored(db, today, bot, ctx):
+    # Criterio 16
+    msg = FakeMessage(bot, 999, text="latte")
+    await handlers.on_text(make_update(999, message=msg), ctx)
+    assert bot.sent == [] and bot.edits == []
+    with session_scope() as s:
+        assert s.query(Draft).count() == 0
+
+
+async def test_setup_mode_replies_chat_id(db, today, bot, ctx, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_ID", "")
+    get_settings.cache_clear()
+    msg = FakeMessage(bot, 777, text="/start")
+    await handlers.cmd_start(make_update(777, message=msg), ctx)
+    assert "<code>777</code>" in msg.replies[-1]["text"]
+
+
+# ---------- avvisi ----------
+
+def _stock(name, cat, expiry, qty=1):
+    with session_scope() as s:
+        p = inventory.get_or_create_product(s, name, cat, "pz")
+        b, _ = inventory.add_batch(s, p, qty, "pz", expiry, False, TODAY)
+        return b.id
+
+
+async def test_digest_job_and_buttons(db, today, bot, ctx):
+    b1 = _stock("panna", "Latticini e formaggi", TODAY - timedelta(days=1))
+    b2 = _stock("mozzarella", "Latticini e formaggi", TODAY + timedelta(days=1), 2)
+    b3 = _stock("yogurt greco", "Latticini e formaggi", TODAY + timedelta(days=3), 4)
+    await jobs.digest_job(ctx)
+    sent = bot.sent[-1]
+    text = sent["text"]
+    assert text.startswith("<b>🛒 Scadenze — lunedì 12 ottobre</b>")
+    assert "⛔ Scaduti" in text and "1. Panna · 1 pz · ieri" in text
+    assert "2. Mozzarella · 2 pz · domani (13/10)" in text
+    assert "3. Yogurt greco · 4 pz · 15/10" in text
+    assert_valid_html(text)
+    assert last_markup_callbacks(sent["markup"])[:3] == [f"n:c:{b1}:1", f"n:d:{b1}:1", f"n:s:{b1}:1"]
+
+    # nessun duplicato nello stesso giorno
+    await jobs.digest_job(ctx)
+    assert len(bot.sent) == 1
+
+    m = sent["message"]
+    q = await press(bot, ctx, f"n:d:{b1}:1", message=m)
+    assert "<s>1. Panna · 1 pz · ieri</s> 🗑 buttato" in q.edited[-1]["text"]
+    assert f"n:c:{b1}:1" not in last_markup_callbacks(q.edited[-1]["markup"])
+    q = await press(bot, ctx, f"n:s:{b2}:2", message=m)
+    assert "⏰ domani" in q.edited[-1]["text"]
+    q = await press(bot, ctx, f"n:c:{b3}:3", message=m)
+    with session_scope() as s:
+        assert s.get(Batch, b1).status == inventory.DISCARDED
+        assert s.get(Batch, b3).status == inventory.CONSUMED
+    q = await press(bot, ctx, f"n:c:{b3}:3", message=m)
+    assert q.answers[-1][0] == "Già aggiornato."
+
+    today["now"] += timedelta(days=1)
+    await jobs.digest_job(ctx)
+    assert "Mozzarella" in bot.sent[-1]["text"] and "oggi" in bot.sent[-1]["text"]
+
+
+async def test_digest_without_items_sends_nothing(db, today, bot, ctx):
+    _stock("pasta", "Pasta, riso e cereali", TODAY + timedelta(days=200))
+    await jobs.digest_job(ctx)
+    assert bot.sent == []
+    from app.services import settings_store
+
+    with session_scope() as s:
+        assert settings_store.get(s, settings_store.LAST_DIGEST_DATE) == "2026-10-12"
+
+
+async def test_digest_limit(db, today, bot, ctx):
+    for i in range(25):
+        _stock(f"prodotto {i}", "Latticini e formaggi", TODAY + timedelta(days=1))
+    await jobs.digest_job(ctx)
+    text = bot.sent[-1]["text"]
+    assert "20. " in text and "21. " not in text and "altre 5 voci" in text
+    assert len(bot.sent[-1]["markup"].inline_keyboard) == 20
+
+
+# ---------- consultazione e scheda prodotto ----------
+
+async def test_commands_and_product_card(db, today, bot, ctx, monkeypatch):
+    b_old = _stock("mozzarella", "Latticini e formaggi", TODAY + timedelta(days=1))
+    b_new = _stock("mozzarella", "Latticini e formaggi", TODAY + timedelta(days=6), 2)
+    _stock("pasta", "Pasta, riso e cereali", TODAY + timedelta(days=200))
+
+    msg = FakeMessage(bot, CHAT, text="/scorte")
+    await handlers.cmd_stock(make_update(CHAT, message=msg), ctx)
+    text = msg.replies[-1]["text"]
+    assert "🧀 <b>Latticini e formaggi</b>" in text and "🔴 Mozzarella · 3 pz · 13/10" in text
+    assert "🟢 Pasta · 1 pz" in text
+    with session_scope() as s:
+        pid = s.query(Product).filter_by(name="mozzarella").one().id
+    assert f"p:open:{pid}" in last_markup_callbacks(msg.replies[-1]["markup"])
+
+    msg = FakeMessage(bot, CHAT, text="/scadenze")
+    await handlers.cmd_expiring(make_update(CHAT, message=msg), ctx)
+    assert "Mozzarella · 1 pz · domani (13/10)" in msg.replies[-1]["text"]
+    assert "Pasta" not in msg.replies[-1]["text"]
+
+    ctx.args = ["mozzarella"]
+    msg = FakeMessage(bot, CHAT, text="/cerca mozzarella")
+    await handlers.cmd_search(make_update(CHAT, message=msg), ctx)
+    card = msg.replies[-1]["text"]
+    assert "🧀 <b>Mozzarella</b> — Latticini e formaggi" in card
+    assert "Totale: 3 pz · preavviso: 3,1 gg (da categoria)" in card
+    assert "a) 1 pz · 13/10 🔴" in card and "b) 2 pz · 18/10 🟢" in card
+    cbs = last_markup_callbacks(msg.replies[-1]["markup"])
+    assert f"b:dec:{b_old}" not in cbs and f"b:dec:{b_new}" in cbs  # −1 solo se quantità > 1
+
+    card_msg = FakeMessage(bot, CHAT, text=card, message_id=555)
+    q = await press(bot, ctx, f"b:dec:{b_new}", message=card_msg)
+    assert "b) 1 pz · 18/10" in q.edited[-1]["text"]
+    q = await press(bot, ctx, f"b:fin:{b_old}", message=card_msg)
+    assert "Totale: 1 pz" in q.edited[-1]["text"]
+
+    q = await press(bot, ctx, f"p:cat:{pid}", message=card_msg)
+    cat_cbs = last_markup_callbacks(q.edited[-1]["markup"])
+    assert f"p:show:{pid}" in cat_cbs
+    with session_scope() as s:
+        salumi = inventory.category_by_name(s, "Salumi").id
+    q = await press(bot, ctx, f"p:setcat:{pid}:{salumi}", message=card_msg)
+    assert "— Salumi" in q.edited[-1]["text"]
+
+    q = await press(bot, ctx, f"p:setalert:{pid}:5", message=card_msg)
+    assert "preavviso: 5 gg (da prodotto)" in q.edited[-1]["text"]
+    await press(bot, ctx, f"p:alerttext:{pid}", message=card_msg)
+    assert ctx.chat_data["awaiting"] == ("alert", pid)
+    await send_text(bot, ctx, "boh")
+    assert "Scrivi i giorni" in bot.sent[-1]["text"]
+    await send_text(bot, ctx, "4, 1")
+    assert "preavviso: 4,1 gg (da prodotto)" in bot.sent[-1]["text"]
+    q = await press(bot, ctx, f"p:setalert:{pid}:inh", message=card_msg)
+    assert "(da categoria)" in q.edited[-1]["text"]
+
+    await press(bot, ctx, f"p:ren:{pid}", message=card_msg)
+    await send_text(bot, ctx, "Mozzarella di bufala")
+    assert "<b>Mozzarella di bufala</b>" in bot.sent[-1]["text"]
+    for t in all_texts(bot):
+        assert_valid_html(t)
+
+
+async def test_settings_commands(db, today, bot, ctx, monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(jobs, "schedule_digest", lambda app, t: scheduled.append(t))
+
+    ctx.args = ["latticini", "5,2"]
+    msg = FakeMessage(bot, CHAT)
+    await handlers.cmd_thresholds(make_update(CHAT, message=msg), ctx)
+    assert "Latticini e formaggi: preavviso <b>5,2</b>" in msg.replies[-1]["text"]
+
+    ctx.args = ["default", "2"]
+    await handlers.cmd_thresholds(make_update(CHAT, message=msg), ctx)
+    assert "default: <b>2</b>" in msg.replies[-1]["text"]
+
+    ctx.args = []
+    await handlers.cmd_thresholds(make_update(CHAT, message=msg), ctx)
+    assert "Default: <b>2</b>" in msg.replies[-1]["text"]
+    assert "🧀 Latticini e formaggi: 5,2" in msg.replies[-1]["text"]
+    assert_valid_html(msg.replies[-1]["text"])
+
+    ctx.args = ["7:30"]
+    await handlers.cmd_time(make_update(CHAT, message=msg), ctx)
+    assert scheduled and scheduled[0].hour == 7 and scheduled[0].minute == 30
+    ctx.args = ["25:00"]
+    await handlers.cmd_time(make_update(CHAT, message=msg), ctx)
+    assert "⚠️" in msg.replies[-1]["text"]
+
+
+async def test_costs_and_export(db, today, bot, ctx):
+    _stock("mozzarella", "Latticini e formaggi", TODAY + timedelta(days=3), 2)
+    with session_scope() as s:
+        d = drafts.new_draft(s, "voice", "stt", "llm")
+        d.cost_usd = 0.0042
+        d.created_at = today["now"].replace(tzinfo=None)
+    msg = FakeMessage(bot, CHAT)
+    await handlers.cmd_costs(make_update(CHAT, message=msg), ctx)
+    assert "ottobre: <b>0.0042 $</b> (1 elaborazioni)" in msg.replies[-1]["text"]
+
+    await handlers.cmd_export(make_update(CHAT, message=msg), ctx)
+    doc = msg.replies[-1]
+    assert doc["filename"] == "dispensa-20261012.csv"
+    content = doc["document"].decode("utf-8-sig").splitlines()
+    assert content[0] == "prodotto;categoria;quantità;unità;scadenza;stimata;acquistato_il"
+    assert content[1] == "Mozzarella;Latticini e formaggi;2;pz;2026-10-15;no;2026-10-12"

@@ -1,0 +1,57 @@
+# Compose da importare in CasaOS: App → "+" → "Install a customized app" → "Import".
+# 1) Sostituisci TUO-UTENTE-GITHUB (tutto minuscolo) nelle righe "image" e "icon".
+# 2) Compila TELEGRAM_BOT_TOKEN e OPENROUTER_API_KEY (puoi farlo anche dopo l'import, nei campi di CasaOS).
+name: dispensa-vocale
+services:
+  dispensa:
+    image: ghcr.io/TUO-UTENTE-GITHUB/dispensa-vocale:latest
+    container_name: dispensa-vocale
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Rome
+      PUID: "1000"
+      PGID: "1000"
+      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_ALLOWED_CHAT_ID: ""
+      OPENROUTER_API_KEY: ""
+      STT_BASE_URL: https://openrouter.ai/api/v1
+      STT_MODEL: openai/gpt-4o-mini-transcribe
+      LLM_BASE_URL: https://openrouter.ai/api/v1
+      LLM_MODEL: google/gemini-2.5-flash-lite
+      NOTIFY_TIME: "08:45"
+      DEFAULT_ALERT_DAYS: "3,1"
+      KEEP_AUDIO: "false"
+      MAX_AUDIO_MINUTES: "10"
+      BACKUP_KEEP_DAYS: "14"
+      DATA_DIR: /data
+      LOG_LEVEL: INFO
+    volumes:
+      - type: bind
+        source: /DATA/AppData/dispensa-vocale
+        target: /data
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 5m
+      timeout: 10s
+      start_period: 1m
+      retries: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+x-casaos:
+  main: dispensa
+  author: TUO-UTENTE-GITHUB
+  category: Home
+  architectures:
+    - amd64
+    - arm64
+  icon: https://raw.githubusercontent.com/TUO-UTENTE-GITHUB/dispensa-vocale/main/casaos/icon.png
+  title:
+    en_US: Dispensa Vocale
+  tagline:
+    en_US: Spesa a voce e avvisi di scadenza su Telegram
+  description:
+    en_US: Bot Telegram per registrare a voce la spesa con le date di scadenza e ricevere avvisi prima che i prodotti scadano. Nessuna interfaccia web, si usa da Telegram.

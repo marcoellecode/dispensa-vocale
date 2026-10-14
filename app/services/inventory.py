@@ -1,0 +1,249 @@
+"""Inventario: prodotti, lotti, consumo FEFO, soglie e stato."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import Batch, Category, Product, ProductAlias
+from app.db.seed import DEFAULT_CATEGORY
+from app.services import settings_store
+from app.services.text import display_name as make_display_name
+from app.services.text import normalize
+
+ACTIVE = "active"
+CONSUMED = "consumed"
+DISCARDED = "discarded"
+COUNTABLE_UNITS = ("pz", "conf")
+
+
+class InventoryError(Exception):
+    pass
+
+
+# ---------- categorie e prodotti ----------
+
+def categories(session: Session) -> list[Category]:
+    return list(session.scalars(select(Category).order_by(Category.id)))
+
+
+def category_by_name(session: Session, name: str) -> Category:
+    cat = session.scalar(select(Category).where(Category.name == name))
+    if cat is None:
+        cat = session.scalar(select(Category).where(Category.name == DEFAULT_CATEGORY))
+    if cat is None:
+        raise InventoryError("Categorie non inizializzate")
+    return cat
+
+
+def get_or_create_product(session: Session, name: str, category_name: str, unit: str) -> Product:
+    key = normalize(name)
+    if not key:
+        raise InventoryError("Nome prodotto vuoto")
+    product = session.scalar(select(Product).where(Product.name == key))
+    if product:
+        return product
+    alias = session.get(ProductAlias, key)
+    if alias:
+        return session.get(Product, alias.product_id)
+    product = Product(
+        name=key,
+        display_name=make_display_name(name),
+        category_id=category_by_name(session, category_name).id,
+        default_unit=unit,
+    )
+    session.add(product)
+    session.flush()
+    return product
+
+
+def add_alias(session: Session, product_id: int, spoken_name: str) -> None:
+    key = normalize(spoken_name)
+    product = session.get(Product, product_id)
+    if not key or product is None or key == product.name:
+        return
+    if session.get(ProductAlias, key) is None and session.scalar(select(Product).where(Product.name == key)) is None:
+        session.add(ProductAlias(alias=key, product_id=product_id))
+
+
+def rename_product(session: Session, product: Product, new_name: str) -> None:
+    key = normalize(new_name)
+    if not key:
+        raise InventoryError("Nome vuoto")
+    clash = session.scalar(select(Product).where(Product.name == key, Product.id != product.id))
+    if clash:
+        raise InventoryError(f"Esiste già un prodotto chiamato «{clash.display_name}»")
+    old = product.name
+    product.name = key
+    product.display_name = make_display_name(new_name)
+    alias_row = session.get(ProductAlias, key)
+    if alias_row:
+        session.delete(alias_row)
+    session.flush()
+    if old != key:
+        add_alias(session, product.id, old)
+
+
+# ---------- lotti ----------
+
+def active_batches(session: Session, product_id: int | None = None) -> list[Batch]:
+    stmt = select(Batch).where(Batch.status == ACTIVE)
+    if product_id is not None:
+        stmt = stmt.where(Batch.product_id == product_id)
+    batches = list(session.scalars(stmt))
+    return sort_fefo(batches)
+
+
+def sort_fefo(batches: list[Batch]) -> list[Batch]:
+    """First-expired-first-out: scadenza più vicina prima, lotti senza data in fondo."""
+    return sorted(batches, key=lambda b: (b.expiry_date is None, b.expiry_date or date.max, b.id or 0))
+
+
+def add_batch(
+    session: Session,
+    product: Product,
+    quantity: float,
+    unit: str,
+    expiry: date | None,
+    estimated: bool,
+    today: date,
+    draft_id: str | None = None,
+) -> tuple[Batch, bool]:
+    """Crea un lotto o lo unisce a uno attivo con stessa scadenza e unità. Ritorna (lotto, unito)."""
+    for b in active_batches(session, product.id):
+        if b.expiry_date == expiry and b.unit == unit:
+            b.quantity += quantity
+            b.expiry_estimated = b.expiry_estimated and estimated
+            return b, True
+    batch = Batch(
+        product_id=product.id,
+        quantity=quantity,
+        unit=unit,
+        expiry_date=expiry,
+        expiry_estimated=estimated,
+        purchased_at=today,
+        status=ACTIVE,
+        draft_id=draft_id,
+    )
+    session.add(batch)
+    session.flush()
+    return batch, False
+
+
+def close_batch(batch: Batch, status: str) -> None:
+    batch.quantity = 0
+    batch.status = status
+    batch.closed_at = datetime.now()
+
+
+def decrement_batch(batch: Batch, amount: float, close_status: str = CONSUMED) -> float:
+    """Toglie `amount` dal lotto; a zero lo chiude. Ritorna la quantità tolta."""
+    if batch.status != ACTIVE:
+        raise InventoryError("Lotto già chiuso")
+    taken = min(amount, batch.quantity)
+    batch.quantity = round(batch.quantity - taken, 6)
+    if batch.quantity <= 0:
+        close_batch(batch, close_status)
+    return taken
+
+
+def remove_from_product(
+    session: Session,
+    product_id: int,
+    quantity: float,
+    unit: str,
+    expiry: date | None,
+    status: str,
+) -> list[tuple[Batch, float]]:
+    """Consuma o butta `quantity` dai lotti del prodotto in ordine FEFO.
+
+    Se viene indicata una scadenza si parte dal lotto con quella data.
+    Se l'unità detta è diversa da quella del lotto, ogni unità detta chiude un lotto intero
+    (es. "ho finito il latte" su un lotto da 1 l).
+    """
+    batches = active_batches(session, product_id)
+    if expiry:
+        batches.sort(key=lambda b: b.expiry_date != expiry)
+    affected: list[tuple[Batch, float]] = []
+    remaining = quantity
+    for b in batches:
+        if remaining <= 0:
+            break
+        if b.unit == unit:
+            taken = decrement_batch(b, remaining, status)
+            remaining -= taken
+        else:
+            taken = b.quantity
+            close_batch(b, status)
+            remaining -= 1
+        affected.append((b, taken))
+    return affected
+
+
+# ---------- soglie e stato ----------
+
+def effective_thresholds(session: Session, product: Product) -> list[int]:
+    """Soglie esplicite: prodotto > categoria > default globale."""
+    if product.alert_days:
+        return json.loads(product.alert_days)
+    if product.category and product.category.alert_days:
+        return json.loads(product.category.alert_days)
+    return settings_store.default_alert_days(session)
+
+
+def threshold_source(product: Product) -> str:
+    if product.alert_days:
+        return "prodotto"
+    return "categoria"
+
+
+def status_badge(expiry: date | None, thresholds: list[int], today: date) -> str:
+    if expiry is None:
+        return "⚪"
+    d = (expiry - today).days
+    if d < 0:
+        return "⛔"
+    if thresholds and d <= min(thresholds):
+        return "🔴"
+    if thresholds and d <= max(thresholds):
+        return "🟡"
+    return "🟢"
+
+
+@dataclass
+class ProductStock:
+    product: Product
+    batches: list[Batch]
+
+    @property
+    def nearest_expiry(self) -> date | None:
+        dates = [b.expiry_date for b in self.batches if b.expiry_date]
+        return min(dates) if dates else None
+
+    def totals(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for b in self.batches:
+            out[b.unit] = out.get(b.unit, 0) + b.quantity
+        return out
+
+
+def stock(session: Session) -> list[ProductStock]:
+    by_product: dict[int, list[Batch]] = {}
+    for b in active_batches(session):
+        by_product.setdefault(b.product_id, []).append(b)
+    result = []
+    for pid, batches in by_product.items():
+        result.append(ProductStock(product=session.get(Product, pid), batches=sort_fefo(batches)))
+    return result
+
+
+def fmt_qty(q: float) -> str:
+    return str(int(q)) if float(q).is_integer() else f"{q:.2f}".rstrip("0").rstrip(".")
+
+
+def fmt_totals(totals: dict[str, float]) -> str:
+    return " + ".join(f"{fmt_qty(q)} {u}" for u, q in totals.items()) or "0"
