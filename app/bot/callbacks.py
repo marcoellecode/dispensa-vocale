@@ -111,6 +111,10 @@ async def _draft(update: Update, context: ContextTypes.DEFAULT_TYPE, parts: list
             await query.edit_message_text(text, reply_markup=kb)
             return
 
+        if action in ITEM_ACTIONS:
+            await _draft_item(query, context, s, draft, action, parts)
+            return
+
         if action == "retry":
             if draft.status != drafts.ERROR:
                 await _safe_answer(query)
@@ -123,6 +127,59 @@ async def _draft(update: Update, context: ContextTypes.DEFAULT_TYPE, parts: list
         await _safe_answer(query, "Riprovo…")
         await query.edit_message_text("⏳ Riprovo…", reply_markup=None)
         await flows.run_draft(context, chat_id, draft_id)
+
+
+ITEM_ACTIONS = ("item", "back", "name", "date", "cat", "setcat")
+
+
+async def _draft_item(query, context: ContextTypes.DEFAULT_TYPE, s, draft: Draft, action: str,
+                      parts: list[str]) -> None:
+    """Modifica di una singola voce: nome e scadenza per iscritto, categoria con i pulsanti."""
+    today = clock.today()
+    if draft.status != drafts.REVIEW:
+        await _safe_answer(query, "Questa bozza non è più attiva.")
+        return
+    if action in ("item", "back") and flows.awaiting_item(context):
+        context.chat_data.pop(AWAITING, None)
+
+    if action == "back":
+        text, kb = render.draft_message(s, draft, today)
+        await _safe_answer(query)
+        await query.edit_message_text(text, reply_markup=kb)
+        return
+
+    try:
+        index = int(parts[3])
+        _, it = drafts.editable_item(draft, index)
+        if action == "setcat":
+            it = drafts.set_item_category(s, draft, index, int(parts[4]), today)
+    except (DraftError, ValueError, IndexError) as exc:
+        await _safe_answer(query, str(exc), alert=isinstance(exc, DraftError))
+        return
+
+    if action == "item":
+        text, kb = render.draft_item(s, draft, index, today)
+        await _safe_answer(query)
+        await query.edit_message_text(text, reply_markup=kb)
+    elif action == "cat":
+        if it["action"] != "add" or it["match"] != "new":
+            await _safe_answer(query, "Il prodotto è già in dispensa: la categoria si cambia dalla sua scheda",
+                               alert=True)
+            return
+        await _safe_answer(query)
+        await query.edit_message_reply_markup(render.draft_category_picker(draft, index, inventory.categories(s)))
+    elif action == "setcat":
+        text, kb = render.draft_message(s, draft, today)
+        await _safe_answer(query, f"Categoria: {it['category']}")
+        await query.edit_message_text(text, reply_markup=kb)
+    else:  # name / date: la risposta arriva come messaggio di testo
+        field = "name" if action == "name" else "date"
+        if field == "date" and it["action"] != "add":
+            await _safe_answer(query)
+            return
+        context.chat_data[AWAITING] = (flows.ITEM_FIELD, draft.id, index, field)
+        await _safe_answer(query)
+        await query.message.reply_text(render.draft_item_prompt(it, index, field))
 
 
 # ---------- prodotto ----------

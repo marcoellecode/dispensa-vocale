@@ -270,6 +270,7 @@ Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede s
 |---|---|---|
 | Registrare la spesa | Vocale o testo → bozza → *Salva* | *Aggiungi* |
 | Correggere una bozza | *Correggi*, oppure rispondi alla bozza con la correzione | — |
+| Correggere una singola voce della bozza | *✏️ 1, 2…* → *Nome* o *Scadenza* (scritti), *Categoria* (pulsanti) | — |
 | Prodotto ambiguo (≈) | *✔ è lui* (il bot impara il sinonimo) o *🆕 nuovo* | — |
 | Segnare un consumo | «ho finito il latte», «ho buttato lo yogurt» | *Finito*, *Buttato*, *−1* |
 | Vedere la dispensa | `/scorte`, `/cerca mozzarella` | *Dispensa* |

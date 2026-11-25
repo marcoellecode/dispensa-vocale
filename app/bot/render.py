@@ -22,6 +22,7 @@ MAX_MESSAGE = 3800
 MAX_TRANSCRIPT = 300
 MAX_DIGEST_ITEMS = 20
 MAX_BUTTONS = 90
+EDIT_PER_ROW = 5
 
 HELP = """<b>🛒 Dispensa Vocale</b>
 
@@ -30,6 +31,7 @@ Mandami un <b>vocale</b> (o un messaggio di testo) con prodotti e scadenze, per 
 <i>«mozzarella due pezzi scade il 15, latte intero al 22 ottobre, quattro banane»</i>
 Ti mostro una bozza: <b>Salva</b>, <b>Correggi</b> o <b>Annulla</b>.
 Per correggere scrivi o detta cosa cambiare: <i>«la mozzarella scade il 18, togli le banane»</i>.
+Oppure tocca <b>✏️ 1, 2…</b> per cambiare a mano nome, categoria o scadenza di una singola voce.
 
 <b>Togliere prodotti</b>
 <i>«ho finito il latte»</i>, <i>«ho buttato lo yogurt»</i>, oppure i pulsanti della scheda prodotto.
@@ -77,6 +79,7 @@ def draft_message(session: Session, draft: Draft, today: date) -> tuple[str, Kb]
         if len(t) > MAX_TRANSCRIPT:
             t = t[:MAX_TRANSCRIPT].rsplit(" ", 1)[0] + "…"
         lines += ["", f"🗣 <i>«{escape(t)}»</i>"]
+    lines += ["", "<i>✏️ 1, 2… per modificare nome, categoria o scadenza di una voce</i>"]
     text = _fit("\n".join(lines))
 
     rows = [[
@@ -90,7 +93,51 @@ def draft_message(session: Session, draft: Draft, today: date) -> tuple[str, Kb]
                 Btn(f"{i + 1} ✔ è lui", callback_data=f"d:yes:{draft.id}:{i}"),
                 Btn(f"{i + 1} 🆕 nuovo", callback_data=f"d:no:{draft.id}:{i}"),
             ])
+    room = MAX_BUTTONS - sum(len(r) for r in rows)
+    edit = [Btn(f"✏️ {i + 1}", callback_data=f"d:item:{draft.id}:{i}") for i in range(min(len(items), room))]
+    rows += [edit[i:i + EDIT_PER_ROW] for i in range(0, len(edit), EDIT_PER_ROW)]
     return text, Kb(rows)
+
+
+def draft_item(session: Session, draft: Draft, index: int, today: date) -> tuple[str, Kb]:
+    """Scheda di una voce della bozza con i pulsanti di modifica."""
+    it = draft.items_list[index]
+    did = draft.id
+    lines = [f"<b>✏️ Modifica voce {index + 1}</b>", "", _draft_line(session, index + 1, it, today)]
+    buttons = [Btn("✏️ Nome", callback_data=f"d:name:{did}:{index}")]
+    if it["action"] == "add":
+        cat = session.scalar(select(Category).where(Category.name == it["category"]))
+        icon = f"{cat.icon} " if cat else ""
+        if it["match"] == "new":
+            lines.append(f"Categoria: {icon}{escape(it['category'])}")
+            buttons.append(Btn("📂 Categoria", callback_data=f"d:cat:{did}:{index}"))
+        else:
+            lines.append(f"Categoria: {icon}{escape(it['category'])} <i>(del prodotto già in dispensa)</i>")
+        buttons.append(Btn("📅 Scadenza", callback_data=f"d:date:{did}:{index}"))
+    lines += ["", "Cosa vuoi modificare?"]
+    return "\n".join(lines), Kb([buttons, [Btn("↩️ Torna alla bozza", callback_data=f"d:back:{did}")]])
+
+
+def draft_category_picker(draft: Draft, index: int, categories: list[Category]) -> Kb:
+    current = draft.items_list[index]["category"]
+    buttons = [
+        Btn(f"{'• ' if c.name == current else ''}{c.icon} {c.name}", callback_data=f"d:setcat:{draft.id}:{index}:{c.id}")
+        for c in categories
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([Btn("↩️ Indietro", callback_data=f"d:item:{draft.id}:{index}")])
+    return Kb(rows)
+
+
+def draft_item_prompt(it: dict, index: int, field: str) -> str:
+    name = escape(it.get("matched_name") if it["match"] == "sure" and it.get("matched_name") else it["display_name"])
+    if field == "name":
+        return (f"✏️ Scrivi il nome corretto per la voce {index + 1} (ora: <b>{name}</b>).\n"
+                "Se è un prodotto già in dispensa, usa lo stesso nome.")
+    current = _date_label(it)
+    return (f"📅 Scrivi la scadenza di <b>{name}</b> (ora: {current}).\n"
+            "Esempi: <i>15/12/26</i>, <i>15 dicembre</i>, <i>fine marzo 2027</i>, <i>tra 10 giorni</i>, "
+            "<i>nessuna</i>.")
 
 
 def _draft_line(session: Session, n: int, it: dict, today: date) -> str:

@@ -28,7 +28,7 @@ Servizio Python self-hosted, eseguito in Docker, gestito tramite un bot Telegram
 | RF-05 | Le date vengono normalizzate a `YYYY-MM-DD`. Formati gestiti: "15 ottobre", "15/10", "15 10 27", "ottobre 2027" (→ ultimo giorno del mese), "tra 5 giorni", "fine mese". Se l'anno manca si usa la prima data futura, oggi incluso. |
 | RF-06 | Per i prodotti senza scadenza dettata si usa una scadenza stimata dalla categoria, marcata come *stimata*. |
 | RF-07 | **Bozza e conferma:** prima del salvataggio il bot mostra la bozza con le voci estratte e i pulsanti *Salva*, *Correggi*, *Annulla*. Nulla viene salvato senza conferma. |
-| RF-08 | **Correzione in linguaggio naturale:** con *Correggi* (o rispondendo alla bozza) l'utente scrive o detta la correzione ("la mozzarella scade il 18, togli le banane"); l'LLM aggiorna la bozza e il bot la ripropone. |
+| RF-08 | **Correzione in linguaggio naturale:** con *Correggi* (o rispondendo alla bozza) l'utente scrive o detta la correzione ("la mozzarella scade il 18, togli le banane"); l'LLM aggiorna la bozza e il bot la ripropone. In alternativa, con i pulsanti *✏️ n* l'utente modifica a mano una singola voce: nome e scadenza per iscritto, categoria dai pulsanti (§9.2). |
 | RF-09 | **Riconoscimento prodotti esistenti:** se il prodotto è già in dispensa, la voce diventa un nuovo *lotto* dello stesso prodotto. La bozza mostra quantità attuale, scadenze esistenti e il totale dopo il salvataggio. |
 | RF-10 | **Categorie automatiche:** l'LLM assegna una categoria da un elenco fisso; l'utente può cambiarla dalla scheda prodotto. |
 | RF-11 | **Rimozione:** dalla scheda prodotto (pulsanti *−1*, *Finito*, *Buttato* per ogni lotto) oppure a voce/testo ("ho finito il latte", "ho buttato lo yogurt"), sempre con bozza e conferma. Il consumo senza lotto specificato scala dal lotto con scadenza più vicina (FEFO). |
@@ -415,21 +415,29 @@ Tastiera inline: una riga per voce `[n ✅] [n 🗑] [n ⏰]` (max 20 voci; oltr
 ```
 📝 Bozza spesa (6 voci)
 
-1. 🆕 Mozzarella · 2 pz · 15/10 · Latticini
-2. ➕ Latte intero · 1 pz · 22/10
-      già presenti: 2 pz (14/10, 18/10) → totale 3
-3. ≈ Yogurt greco? · 4 pz · 20/10
-4. 🆕 Banane · 6 pz · 17/10 (stimata) · Frutta e verdura
-5. ➖ Consumo: Pane · 1 pz (lotto 13/10)
-6. ⚠️ Biscotti · 1 conf · 12/09 — data passata, verifica
+1. 🆕 Mozzarella · 2 pz · 15/10/26 · Latticini
+2. ➕ Latte intero · 1 pz · 22/10/26
+      già presenti: 2 pz (14/10/26, 18/10/26) → totale 3
+3. ≈ Yogurt greco? · 4 pz · 20/10/26
+4. 🆕 Banane · 6 pz · 17/10/26 (stimata) · Frutta e verdura
+5. ➖ Consumo: Pane · 1 pz (lotto 13/10/26)
+6. ⚠️ Biscotti · 1 conf · 12/09/26 — data passata, verifica
 
 🗣 «mozzarella due pezzi scade il quindici, latte intero…»
+
+✏️ 1, 2… per modificare nome, categoria o scadenza di una voce
 ```
 
-Pulsanti: `[✅ Salva]` `[✏️ Correggi]` `[❌ Annulla]`, più per ogni match probabile `[3 ✔ è lui]` `[3 🆕 nuovo]`.
+Nei messaggi Telegram le date hanno sempre l'anno a due cifre (`gg/mm/aa`).
+
+Pulsanti: `[✅ Salva]` `[✏️ Correggi]` `[❌ Annulla]`, più per ogni match probabile `[3 ✔ è lui]` `[3 🆕 nuovo]`, più una fila `[✏️ 1] [✏️ 2] …` (5 per riga) per modificare le singole voci.
 
 - *Correggi* → il bot chiede "Scrivi o detta la correzione"; il messaggio successivo (vocale o testo) viene trattato come correzione della bozza.
 - Rispondere (reply) al messaggio della bozza equivale a *Correggi*.
+- *✏️ n* → il messaggio della bozza mostra la voce con i pulsanti `[✏️ Nome]` `[📂 Categoria]` `[📅 Scadenza]` `[↩️ Torna alla bozza]` (per consumi e buttati solo *Nome*; *Categoria* solo per i prodotti nuovi, perché quelli già in dispensa tengono la loro).
+  - *Nome* e *Scadenza*: il bot chiede di scrivere il valore; il messaggio di testo successivo lo applica e la bozza aggiornata viene riproposta come nuovo messaggio. Se la data non è riconosciuta il bot lo dice e resta in attesa. *nessuna* toglie la scadenza. Un vocale in questa fase non avvia una nuova bozza: il bot ricorda di scrivere.
+  - Il nome scritto collega un prodotto esistente solo con match *sicuro* (come l'aggiunta dal web); altrimenti la voce diventa un prodotto nuovo. La decisione vale anche per correzioni successive.
+  - *Categoria*: scelta dai pulsanti; se la scadenza era stimata (o mancante perché non detta) viene ristimata con la nuova categoria.
 - Dopo il salvataggio la bozza viene sostituita da un riepilogo: "✅ Salvati 5 lotti, 1 consumo".
 
 ### 9.3 Scheda prodotto (Telegram)

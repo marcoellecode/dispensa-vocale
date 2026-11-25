@@ -54,6 +54,6 @@ def test_parse_alert_days():
 
 def test_fmt_when():
     assert fmt_when(TODAY, TODAY) == "oggi"
-    assert fmt_when(date(2026, 10, 13), TODAY) == "domani (13/10)"
+    assert fmt_when(date(2026, 10, 13), TODAY) == "domani (13/10/26)"
     assert fmt_when(date(2026, 10, 11), TODAY) == "ieri"
-    assert fmt_when(date(2026, 10, 15), TODAY) == "15/10"
+    assert fmt_when(date(2026, 10, 15), TODAY) == "15/10/26"

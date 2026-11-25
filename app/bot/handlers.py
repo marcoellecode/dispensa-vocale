@@ -50,6 +50,11 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     media = msg.voice or msg.audio
     if media is None:
         return
+    if flows.awaiting_item(context):
+        # un vocale qui annullerebbe la bozza in corso: nome e scadenza della voce si scrivono
+        await msg.reply_text("✍️ Per modificare la voce <b>scrivi</b> il testo. "
+                             "Per una correzione a voce torna alla bozza (↩️) e usa ✏️ Correggi.")
+        return
     limit = get_settings().max_audio_minutes
     if media.duration and media.duration > limit * 60:
         await msg.reply_text(f"⏱ Il vocale è troppo lungo: il limite è {limit} minuti.")
@@ -75,6 +80,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if aw and aw[0] == "rename":
         await _rename_product(update, context, aw[1], text)
+        return
+    item = flows.awaiting_item(context)
+    if item:
+        await flows.edit_item(context, msg, *item, text)
         return
     draft_id = _awaiting_fix(context) or _reply_to_draft(update)
     if draft_id:

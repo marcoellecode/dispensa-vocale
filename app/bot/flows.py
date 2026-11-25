@@ -19,11 +19,18 @@ from app.db.models import Draft
 from app.db.session import session_scope
 from app.services import drafts
 from app.services.audio import AudioError
+from app.services.drafts import DraftError
 from app.services.ingest import EmptyInput, Pipeline, build_context
 
 log = logging.getLogger(__name__)
 
 AWAITING = "awaiting"
+ITEM_FIELD = "item"  # chat_data[AWAITING] = (ITEM_FIELD, draft_id, indice, "name" | "date")
+
+
+def awaiting_item(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, int, str] | None:
+    aw = context.chat_data.get(AWAITING)
+    return (aw[1], aw[2], aw[3]) if aw and aw[0] == ITEM_FIELD else None
 
 
 def pipeline(context: ContextTypes.DEFAULT_TYPE) -> Pipeline:
@@ -113,6 +120,33 @@ async def _fail(context: ContextTypes.DEFAULT_TYPE, chat_id: int, draft_id: str,
         drafts.set_error(d, error)
         text, markup = render.draft_error(d)
         d.telegram_message_id = await show(context, chat_id, d.telegram_message_id, text, markup)
+
+
+async def edit_item(context: ContextTypes.DEFAULT_TYPE, message: Message, draft_id: str, index: int,
+                    field: str, text: str) -> None:
+    """Applica il nome o la scadenza scritti per una voce e ripropone la bozza aggiornata."""
+    chat_id = message.chat_id
+    today = clock.today()
+    with session_scope() as s:
+        d = s.get(Draft, draft_id)
+        if d is None or d.status != drafts.REVIEW:
+            context.chat_data.pop(AWAITING, None)
+            await message.reply_text("Questa bozza non è più attiva.")
+            return
+        try:
+            if field == "name":
+                drafts.rename_item(s, d, index, text, today)
+            else:
+                drafts.set_item_expiry(d, index, text, today)
+        except DraftError as exc:
+            # resta in attesa: il prossimo messaggio è un nuovo tentativo
+            await message.reply_text(f"⚠️ {escape(str(exc))}. Riprova, oppure torna alla bozza con ↩️.")
+            return
+        context.chat_data.pop(AWAITING, None)
+        old_id = d.telegram_message_id
+        text_out, markup = render.draft_message(s, d, today)
+        d.telegram_message_id = (await message.reply_text(text_out, reply_markup=markup)).message_id
+    await safe_edit(context, chat_id, old_id, "✏️ Bozza aggiornata ↓")
 
 
 async def correction(context: ContextTypes.DEFAULT_TYPE, message: Message, draft_id: str, *,

@@ -173,7 +173,7 @@ def format_alert_days(days: list[int]) -> str:
 
 
 def fmt_short(d: date | None) -> str:
-    return d.strftime("%d/%m") if d else "—"
+    return d.strftime("%d/%m/%y") if d else "—"
 
 
 def fmt_long(d: date) -> str:
