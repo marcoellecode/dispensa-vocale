@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -19,7 +20,7 @@ from app.db.models import Category, Product
 from app.db.seed import DEFAULT_CATEGORY
 from app.services import audio
 from app.services.dates import parse_italian_date
-from app.services.reconcile import CatalogEntry, load_catalog, match_name
+from app.services.reconcile import CatalogEntry, load_catalog, match_literal, match_name
 from app.services.text import display_name, normalize
 
 log = logging.getLogger(__name__)
@@ -71,11 +72,46 @@ class Pipeline:
 
     async def structure(self, text: str, ictx: IngestContext) -> tuple[list[dict], float]:
         res = await self.structurer.extract(text, ictx.ctx)
-        return finalize_items(res.extraction, ictx, self.low_confidence), res.cost_usd
+        items = finalize_items(res.extraction, ictx, self.low_confidence, literal_names=quoted_names(text))
+        return items, res.cost_usd
 
     async def correct(self, items: list[dict], correction: str, ictx: IngestContext) -> tuple[list[dict], float]:
         res = await self.structurer.correct(items_for_llm(items), correction, ictx.ctx)
-        return finalize_items(res.extraction, ictx, self.low_confidence, previous=items), res.cost_usd
+        new_items = finalize_items(res.extraction, ictx, self.low_confidence, previous=items,
+                                   literal_names=quoted_names(correction))
+        return new_items, res.cost_usd
+
+
+QUOTED_RE = re.compile(r'"([^"\n]{1,80})"|“([^”\n]{1,80})”|«([^»\n]{1,80})»')
+LITERAL_MIN_SCORE = 60
+
+
+def quoted_names(text: str | None) -> list[str]:
+    """Nomi scritti tra virgolette ("…", “…”, «…»): l'utente li vuole così come sono."""
+    names = []
+    for m in QUOTED_RE.finditer(text or ""):
+        name = " ".join(next(g for g in m.groups() if g is not None).split())
+        if normalize(name):
+            names.append(name)
+    return names
+
+
+def _assign_literals(items: list[ExtractedItem], names: list[str]) -> dict[int, str]:
+    """Abbina ogni nome tra virgolette alla voce dell'LLM che gli corrisponde (indice → nome)."""
+    out: dict[int, str] = {}
+    for name in names:
+        key = normalize(name)
+        free = [i for i in range(len(items)) if i not in out]
+        exact = [i for i in free if normalize(items[i].name) == key]
+        if exact:
+            out[exact[0]] = name
+            continue
+        scored = [(fuzz.WRatio(key, normalize(items[i].name)), i) for i in free]
+        if scored:
+            score, i = max(scored)
+            if score >= LITERAL_MIN_SCORE:
+                out[i] = name
+    return out
 
 
 def items_for_llm(items: list[dict]) -> list[dict]:
@@ -116,14 +152,21 @@ def finalize_items(
     ictx: IngestContext,
     low_confidence: float,
     previous: list[dict] | None = None,
+    literal_names: list[str] | None = None,
 ) -> list[dict]:
     """Post-processing deterministico + riconciliazione."""
     today = ictx.ctx.today
     decisions = {
         normalize(p["name"]): p for p in (previous or []) if p.get("resolved")
     }
+    kept_literal = {normalize(p["name"]) for p in (previous or []) if p.get("literal")}
+    extracted = _merge_identical(extraction.items)
+    literals = _assign_literals(extracted, literal_names or [])
     items: list[dict] = []
-    for ex in _merge_identical(extraction.items):
+    for index, ex in enumerate(extracted):
+        if index in literals:
+            ex.name = literals[index]
+        literal = index in literals or normalize(ex.name) in kept_literal
         warnings: list[str] = []
         category = _resolve_category(ex.category, ictx.categories)
 
@@ -153,11 +196,15 @@ def finalize_items(
             "matched_name": None,
             "resolved": False,
             "save_alias": False,
+            "literal": literal,
             "warnings": warnings,
         }
 
         prev = decisions.get(normalize(ex.name))
-        if prev:
+        if literal:
+            m = match_literal(ex.name, ictx.catalog)
+            item.update(match=m.kind, product_id=m.product_id, matched_name=m.display_name, resolved=True)
+        elif prev:
             for k in ("match", "product_id", "matched_name", "resolved", "save_alias"):
                 item[k] = prev[k]
         else:

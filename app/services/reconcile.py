@@ -77,6 +77,16 @@ def match_name(spoken: str, catalog: list[CatalogEntry]) -> Match:
     return Match("new", score=score)
 
 
+def match_literal(name: str, catalog: list[CatalogEntry]) -> Match:
+    """Nome scelto dall'utente (tra virgolette o con ✏️ Nome): vale solo il nome del prodotto,
+    al singolare o al plurale, senza sinonimi né somiglianze ("pizzette" non diventa "pizza")."""
+    forms = singular_variants(normalize(name))
+    for e in catalog:
+        if forms & singular_variants(e.keys[0]):
+            return Match("sure", e.product_id, e.display_name, 100)
+    return Match("new")
+
+
 def is_abbreviation(full: str, short: str) -> bool:
     """`short` abbrevia `full` con le iniziali: stesso inizio, poi token di 1-2 lettere."""
     f, s = full.split(), short.split()

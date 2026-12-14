@@ -22,7 +22,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import clock
+from app import __version__, clock
 from app.ai.schemas import UNITS
 from app.db.models import Batch, Category, Product
 from app.db.session import session_scope
@@ -30,11 +30,13 @@ from app.services import inventory, notifier, preferences, reports, settings_sto
 from app.services.dates import MONTH_NAMES, fmt_long, format_alert_days
 from app.services.inventory import InventoryError, fmt_qty
 from app.services.reconcile import search_products
+from app.web.api import create_api
 
 log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent
 FLASH_COOKIE = "flash"
+API_PREFIX = "/api/v1"
 
 STATUS_BY_BADGE = {"⛔": "scaduto", "🔴": "urgente", "🟡": "presto", "🟢": "ok", "⚪": "nodata"}
 STATUS_LABEL = {"scaduto": "Scaduto", "urgente": "Da consumare subito", "presto": "Scade presto",
@@ -138,6 +140,7 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
     templates.env.globals["STATUS_LABEL"] = STATUS_LABEL
     templates.env.globals["UNITS"] = UNITS
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
+    app.mount(API_PREFIX, create_api(), name="api")
 
     def render(request: Request, name: str, session: Session, **ctx) -> HTMLResponse:
         today = clock.today()
@@ -206,7 +209,19 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
                           totals=inventory.fmt_totals(inventory.ProductStock(p, batches).totals()),
                           thresholds=inventory.effective_thresholds(s, p),
                           threshold_source=inventory.threshold_source(p),
-                          categories=inventory.categories(s))
+                          categories=inventory.categories(s), synonyms=inventory.aliases(s, pid))
+
+    @app.post("/prodotto/{pid}/sinonimo/elimina")
+    async def product_remove_alias(pid: int, alias: str = Form(...)):
+        with session_scope() as s:
+            p = s.get(Product, pid)
+            if p is None:
+                return redirect("/", "Prodotto non trovato", "error")
+            removed = inventory.remove_alias(s, pid, alias)
+        back = f"/prodotto/{pid}"
+        if not removed:
+            return redirect(back, "Sinonimo non trovato", "error")
+        return redirect(back, f"«{alias}» non è più un sinonimo")
 
     def _batch_action(bid: int, action: str, next_url: str | None):
         with session_scope() as s:
@@ -411,6 +426,13 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
         if errors:
             return redirect("/impostazioni", "Non salvato. " + "; ".join(errors), "error")
         return redirect("/impostazioni", "Preavvisi salvati")
+
+    @app.get("/api", response_class=HTMLResponse)
+    async def api_page(request: Request):
+        base = str(request.base_url).rstrip("/") + API_PREFIX
+        with session_scope() as s:
+            return render(request, "api.html", s, active="settings", base=base, version=__version__,
+                          categories=inventory.categories(s))
 
     @app.get("/export.csv")
     async def export_csv():

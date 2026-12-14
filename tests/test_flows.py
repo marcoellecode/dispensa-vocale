@@ -423,6 +423,156 @@ async def test_edit_item_on_closed_draft(db, today, bot, ctx):
     assert q.answers[-1][0] == "Questa bozza non è più attiva."
 
 
+# ---------- lista per scadenza ----------
+
+async def test_order_list_by_expiry(db, today, bot, ctx):
+    with session_scope() as s:
+        moz = inventory.get_or_create_product(s, "mozzarella", "Latticini e formaggi", "pz")
+        inventory.add_batch(s, moz, 1, "pz", date(2026, 10, 20), False, TODAY)
+        inventory.add_batch(s, moz, 2, "pz", date(2026, 10, 13), False, TODAY)
+        panna = inventory.get_or_create_product(s, "panna", "Latticini e formaggi", "pz")
+        inventory.add_batch(s, panna, 1, "pz", date(2026, 10, 10), False, TODAY)
+        pasta = inventory.get_or_create_product(s, "pasta", "Pasta, riso e cereali", "conf")
+        inventory.add_batch(s, pasta, 2, "conf", date(2027, 3, 15), True, TODAY)
+        sale = inventory.get_or_create_product(s, "sale", "Condimenti e salse", "conf")
+        inventory.add_batch(s, sale, 1, "conf", None, False, TODAY)
+        ids = [panna.id, moz.id, pasta.id, sale.id]
+
+    msg = FakeMessage(bot, CHAT, text="/ordine")
+    await handlers.cmd_order(make_update(CHAT, message=msg), ctx)
+    [reply] = msg.replies
+    lines = reply["text"].split("\n")
+    assert lines[0] == "<b>📅 Dispensa per scadenza</b>"
+    assert lines[2:] == [
+        "⛔ 10/10/26 · Panna · 1 pz",
+        "🔴 13/10/26 · Mozzarella · 2 pz",
+        "🟢 20/10/26 · Mozzarella · 1 pz",
+        "🟢 15/03/27 (stimata) · Pasta · 2 conf",
+        "",
+        "<b>Senza scadenza</b>",
+        "⚪ Sale · 1 conf",
+    ]
+    callbacks_ = last_markup_callbacks(reply["markup"])
+    assert callbacks_ == [f"p:open:{i}" for i in ids] + ["l:cat"]  # un pulsante per prodotto
+    assert_valid_html(reply["text"])
+
+    # da /ordine a /scorte e ritorno, con i pulsanti in fondo
+    q = await press(bot, ctx, "l:cat")
+    assert "<b>📦 Dispensa</b>" in bot.sent[-1]["text"]
+    assert last_markup_callbacks(bot.sent[-1]["markup"])[-1] == "l:ord"
+    await press(bot, ctx, "l:ord")
+    assert bot.sent[-1]["text"].startswith("<b>📅 Dispensa per scadenza</b>")
+
+
+async def test_order_list_empty_and_long(db, today, bot, ctx):
+    msg = FakeMessage(bot, CHAT, text="/ordine")
+    await handlers.cmd_order(make_update(CHAT, message=msg), ctx)
+    assert "La dispensa è vuota" in msg.replies[-1]["text"]
+
+    with session_scope() as s:
+        for i in range(150):
+            p = inventory.get_or_create_product(s, f"prodotto numero {i:03d} con un nome lungo", "Altro", "pz")
+            inventory.add_batch(s, p, 1, "pz", TODAY + timedelta(days=i), False, TODAY)
+    msg = FakeMessage(bot, CHAT, text="/ordine")
+    await handlers.cmd_order(make_update(CHAT, message=msg), ctx)
+    assert len(msg.replies) > 1
+    shown = sum(r["text"].count("Prodotto numero") for r in msg.replies)
+    assert shown == 150
+    for r in msg.replies:
+        assert_valid_html(r["text"])
+        assert sum(len(row) for row in r["markup"].inline_keyboard) <= 100
+    assert last_markup_callbacks(msg.replies[-1]["markup"])[-1] == "l:cat"
+
+
+# ---------- nomi personalizzati e sinonimi ----------
+
+async def test_quoted_name_is_kept_even_if_llm_merges_it(db, today, bot, ctx):
+    with session_scope() as s:
+        pizza = inventory.get_or_create_product(s, "pizza", "Surgelati", "pz")
+        inventory.add_batch(s, pizza, 1, "pz", date(2027, 1, 10), False, TODAY)
+        pizza_id = pizza.id
+    # l'LLM "aggancia" le pizzette alla pizza già in dispensa
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("pizza", "2026-10-20", 2, category="Surgelati")]]
+    await send_text(bot, ctx, '2 "pizzette" al 20')
+    draft_id, _ = current_draft()
+    assert "1. 🆕 Pizzette · 2 pz · 20/10/26 · Surgelati" in bot.edits[-1]["text"]
+
+    await press(bot, ctx, f"d:save:{draft_id}")
+    with session_scope() as s:
+        p = s.query(Product).filter_by(name="pizzette").one()
+        assert p.id != pizza_id and p.batches[0].quantity == 2
+        assert s.get(Product, pizza_id).batches[0].quantity == 1
+
+
+async def test_quoted_name_beats_learned_synonym(db, today, bot, ctx):
+    with session_scope() as s:
+        pizza = inventory.get_or_create_product(s, "pizza", "Surgelati", "pz")
+        inventory.add_alias(s, pizza.id, "pizzette")  # imparato per errore con «✔ è lui»
+        pizza_id = pizza.id
+    st = ctx.bot_data["pipeline"].structurer
+    st.extractions = [[item("pizzette", None, category="Surgelati"), item("pane", None, category="Altro")]]
+    await send_text(bot, ctx, "pizzette e pane")
+    draft_id, _ = current_draft()
+    assert "➕ Pizza" in bot.edits[-1]["text"]  # senza virgolette vale il sinonimo
+
+    # correzione con le virgolette: la voce diventa un prodotto separato
+    st.corrections = [[item("pizzette", None, category="Surgelati"), item("pane", None, category="Altro")]]
+    ctx.chat_data["awaiting"] = ("fix", draft_id)
+    await send_text(bot, ctx, 'le "pizzette" sono un prodotto a parte')
+    new_mid = current_draft()[1]
+    text = [e["text"] for e in bot.edits if e["message_id"] == new_mid][-1]
+    assert "🆕 Pizzette" in text and "Pizza ·" not in text
+
+    await press(bot, ctx, f"d:save:{draft_id}")
+    with session_scope() as s:
+        p = s.query(Product).filter_by(name="pizzette").one()
+        assert p.id != pizza_id
+        assert inventory.aliases(s, pizza_id) == []  # il sinonimo sbagliato è stato tolto
+
+
+async def test_edit_item_name_ignores_synonyms(db, today, bot, ctx):
+    with session_scope() as s:
+        pizza = inventory.get_or_create_product(s, "pizza", "Surgelati", "pz")
+        inventory.add_alias(s, pizza.id, "pizzette")
+    ctx.bot_data["pipeline"].structurer.extractions = [[item("pizza", None, category="Surgelati")]]
+    await send_text(bot, ctx, "pizzette")
+    draft_id, _ = current_draft()
+    await press(bot, ctx, f"d:name:{draft_id}:0")
+    await send_text(bot, ctx, "Pizzette")
+    assert "1. 🆕 Pizzette" in bot.sent[-1]["text"]
+    await press(bot, ctx, f"d:save:{draft_id}")
+    with session_scope() as s:
+        assert s.query(Product).count() == 2
+
+
+async def test_synonyms_on_product_card(db, today, bot, ctx):
+    with session_scope() as s:
+        p = inventory.get_or_create_product(s, "pizza", "Surgelati", "pz")
+        inventory.add_batch(s, p, 1, "pz", date(2027, 1, 10), False, TODAY)
+        inventory.add_alias(s, p.id, "pizzette")
+        inventory.add_alias(s, p.id, "focaccia")
+        pid = p.id
+    ctx.args = ["pizza"]
+    msg = FakeMessage(bot, CHAT, text="/cerca pizza")
+    await handlers.cmd_search(make_update(CHAT, message=msg), ctx)
+    card, markup = msg.replies[-1]["text"], msg.replies[-1]["markup"]
+    assert "Riconosciuto anche come: focaccia, pizzette" in card
+    assert f"p:syn:{pid}" in last_markup_callbacks(markup)
+
+    q = await press(bot, ctx, f"p:syn:{pid}")
+    assert last_markup_callbacks(q.edited[-1]["markup"]) == [f"p:unal:{pid}:0", f"p:unal:{pid}:1", f"p:show:{pid}"]
+    q = await press(bot, ctx, f"p:unal:{pid}:1", message=q.message)
+    assert q.answers[-1][0] == "«pizzette» non è più un sinonimo di Pizza"
+    assert last_markup_callbacks(q.edited[-1]["markup"]) == [f"p:unal:{pid}:0", f"p:show:{pid}"]
+    q = await press(bot, ctx, f"p:unal:{pid}:0", message=q.message)
+    assert "Riconosciuto anche come" not in q.edited[-1]["text"]  # nessun sinonimo: torna la scheda
+    assert f"p:syn:{pid}" not in last_markup_callbacks(q.edited[-1]["markup"])
+    q = await press(bot, ctx, f"p:unal:{pid}:0")
+    assert q.answers[-1][0] == "Sinonimo non trovato."
+    with session_scope() as s:
+        assert inventory.aliases(s, pid) == []
+
+
 # ---------- errori e nuovo tentativo ----------
 
 async def test_error_then_retry(db, today, bot, ctx):

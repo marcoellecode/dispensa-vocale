@@ -40,4 +40,10 @@
   <p>Spesa API stimata di {{ month }}: <b>{{ '%.4f' % cost }} $</b> <span class="muted">({{ cost_count }} {{ 'elaborazione' if cost_count == 1 else 'elaborazioni' }})</span></p>
   <a class="btn" href="/export.csv" download>Scarica la dispensa in CSV</a>
 </section>
+
+<section class="panel">
+  <h2>Collegare altri programmi</h2>
+  <p class="muted">Comandi Rapidi di iPhone, Home Assistant o uno script possono leggere e modificare la dispensa con le API.</p>
+  <a class="btn" href="/api">Come usare le API</a>
+</section>
 {% endblock %}

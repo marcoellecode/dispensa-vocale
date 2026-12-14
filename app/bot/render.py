@@ -33,11 +33,17 @@ Ti mostro una bozza: <b>Salva</b>, <b>Correggi</b> o <b>Annulla</b>.
 Per correggere scrivi o detta cosa cambiare: <i>«la mozzarella scade il 18, togli le banane»</i>.
 Oppure tocca <b>✏️ 1, 2…</b> per cambiare a mano nome, categoria o scadenza di una singola voce.
 
+<b>Nomi personalizzati</b>
+Scrivi il nome tra virgolette e lo uso così com'è: <i>«2 "pizzette" al 20»</i>.
+Vale anche nelle correzioni: <i>«la terza si chiama "pizzette"»</i>. Lo stesso per il nome scritto con ✏️.
+I sinonimi che ho imparato sono nella scheda del prodotto (🏷), dove puoi toglierli.
+
 <b>Togliere prodotti</b>
 <i>«ho finito il latte»</i>, <i>«ho buttato lo yogurt»</i>, oppure i pulsanti della scheda prodotto.
 
 <b>Comandi</b>
-/scorte – cosa c'è in dispensa
+/scorte – cosa c'è in dispensa, per categoria
+/ordine – tutto in ordine di scadenza: cosa consumare prima
 /scadenze [giorni] – cosa scade a breve (default 7)
 /cerca testo – scheda di un prodotto
 /annulla – annulla la bozza in corso
@@ -213,11 +219,14 @@ def product_card(session: Session, product: Product, today: date) -> tuple[str, 
     source = inventory.threshold_source(product)
     batches = inventory.active_batches(session, product.id)
     totals = inventory.ProductStock(product, batches).totals()
+    synonyms = inventory.aliases(session, product.id)
     lines = [
         f"{cat.icon} <b>{escape(product.display_name)}</b> — {escape(cat.name)}",
         f"Totale: {escape(fmt_totals(totals))} · preavviso: {format_alert_days(thresholds)} gg (da {source})",
-        "",
     ]
+    if synonyms:
+        lines.append(f"Riconosciuto anche come: {escape(', '.join(synonyms))}")
+    lines.append("")
     rows: list[list[Btn]] = []
     if not batches:
         lines.append("<i>Nessun lotto attivo</i>")
@@ -237,7 +246,18 @@ def product_card(session: Session, product: Product, today: date) -> tuple[str, 
         Btn("⏱ Preavviso", callback_data=f"p:alert:{product.id}"),
         Btn("✏️ Rinomina", callback_data=f"p:ren:{product.id}"),
     ])
+    if synonyms:
+        rows.append([Btn(f"🏷 Sinonimi ({len(synonyms)})", callback_data=f"p:syn:{product.id}")])
     return "\n".join(lines), Kb(rows)
+
+
+def synonym_picker(product: Product, synonyms: list[str]) -> tuple[str, Kb]:
+    text = (f"🏷 <b>Sinonimi di {escape(product.display_name)}</b>\n\n"
+            "Quando dici uno di questi nomi intendo questo prodotto. "
+            "Tocca un sinonimo per toglierlo se l'abbinamento è sbagliato.")
+    rows = [[Btn(f"❌ {a[:40]}", callback_data=f"p:unal:{product.id}:{i}")] for i, a in enumerate(synonyms[:MAX_BUTTONS])]
+    rows.append([Btn("↩️ Indietro", callback_data=f"p:show:{product.id}")])
+    return text, Kb(rows)
 
 
 def category_picker(product: Product, categories: list[Category]) -> Kb:
@@ -300,6 +320,47 @@ def stock_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]
         lines += block
         buttons += block_buttons
     flush()
+    return _with_last_row(messages, [Btn("📅 Per scadenza", callback_data="l:ord")])
+
+
+def order_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]:
+    """Tutti i lotti dal più vicino alla scadenza: cosa consumare prima."""
+    batches = inventory.batches_by_expiry(session)
+    if not batches:
+        return [("📭 La dispensa è vuota. Mandami un vocale con la spesa!", None)]
+    messages: list[tuple[str, Kb | None]] = []
+    lines: list[str] = ["<b>📅 Dispensa per scadenza</b>", ""]
+    buttons: list[Btn] = []
+    seen: set[int] = set()
+    undated_header = False
+    for b in batches:
+        name = escape(b.product.display_name)
+        qty = f"{fmt_qty(b.quantity)} {b.unit}"
+        if b.expiry_date is None:
+            line = f"⚪ {name} · {qty}"
+            block = [line] if undated_header else ["", "<b>Senza scadenza</b>", line]
+            undated_header = True
+        else:
+            badge = inventory.status_badge(b.expiry_date, inventory.effective_thresholds(session, b.product), today)
+            stima = " (stimata)" if b.expiry_estimated else ""
+            block = [f"{badge} {fmt_short(b.expiry_date)}{stima} · {name} · {qty}"]
+        new_button = b.product_id not in seen
+        if len("\n".join(lines + block)) > MAX_MESSAGE or (new_button and len(buttons) >= MAX_BUTTONS):
+            messages.append(("\n".join(lines), _grid(buttons)))
+            lines, buttons = [], []
+            block = [line for line in block if line]
+        lines += block
+        if new_button:
+            seen.add(b.product_id)
+            buttons.append(Btn(b.product.display_name[:30], callback_data=f"p:open:{b.product_id}"))
+    messages.append(("\n".join(lines), _grid(buttons)))
+    return _with_last_row(messages, [Btn("📂 Per categoria", callback_data="l:cat")])
+
+
+def _with_last_row(messages: list[tuple[str, Kb | None]], row: list[Btn]) -> list[tuple[str, Kb | None]]:
+    text, kb = messages[-1]
+    rows = [list(r) for r in kb.inline_keyboard] if kb else []
+    messages[-1] = (text, Kb([*rows, row]))
     return messages
 
 

@@ -225,6 +225,24 @@ input:disabled { opacity: .5; }
 .thresholds tr + tr { border-top: 1px solid var(--line); }
 .plain { margin: 0; padding-left: 1.1em; }
 
+.synonyms { list-style: none; margin: 0; padding: 0; }
+.synonyms li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.synonyms li + li { border-top: 1px solid var(--line); }
+
+/* ---------- pagina API ---------- */
+
+code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; overflow-wrap: anywhere; }
+.code { margin: 8px 0 12px; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-s); overflow-x: auto; }
+.code code { font-size: .82rem; overflow-wrap: normal; white-space: pre; }
+.panel.warn { border-color: var(--s-presto); background: var(--s-presto-bg); }
+.endpoints { list-style: none; margin: 0 0 8px; padding: 0; }
+.endpoints li { display: grid; gap: 2px; padding: 8px 0; }
+.endpoints li + li { border-top: 1px solid var(--line); }
+.endpoints li > code { font-size: .9rem; }
+.endpoints span { color: var(--muted); font-size: .95rem; }
+.endpoints.compact li { grid-template-columns: 2.5em 1fr; align-items: baseline; padding: 4px 0; }
+ol.plain li + li { margin-top: 4px; }
+
 .danger { display: grid; gap: 6px; justify-items: start; margin: 28px 0 8px; }
 .danger .muted { font-size: .9rem; }
 

@@ -179,8 +179,12 @@ Regole:
 - Una voce per ogni coppia prodotto+scadenza: "due yogurt al 20 e uno al 25" = due voci.
 - name: forma breve, singolare, minuscola, senza marca salvo sia distintiva
   (es. "latte intero", "mozzarella", "yogurt greco").
-- Se il prodotto corrisponde a uno di questi nomi esistenti, usa ESATTAMENTE quel nome:
-  {existing_names}
+- Se l'utente scrive un nome tra virgolette ("…" o «…»), usa come name ESATTAMENTE quel testo,
+  senza volgerlo al singolare e senza sostituirlo con un nome esistente.
+- Prodotti già in dispensa: {existing_names}
+  Usa uno di questi nomi solo se è lo STESSO prodotto (detto al plurale, con un sinonimo o
+  trascritto male). Prodotti simili ma diversi restano distinti, con il loro nome:
+  "pizzette" non è "pizza", "yogurt greco" non è "yogurt", "panini" non è "pane".
 - expiry_date in YYYY-MM-DD. Anno mancante → prima data futura (oggi incluso).
   Solo mese/anno → ultimo giorno del mese. Espressioni relative → calcolale da oggi.
   Nessuna data → null. Per consume/discard → null salvo che l'utente indichi un lotto.
@@ -191,7 +195,7 @@ Regole:
 - notes: segnala dubbi (data poco chiara, prodotto incomprensibile), altrimenti null.
 ```
 
-**Prompt di correzione (RF-08):** stesso system prompt + messaggio con la bozza corrente in JSON e la frase di correzione dell'utente; l'LLM restituisce la bozza completa aggiornata con lo stesso schema.
+**Prompt di correzione (RF-08):** stesso system prompt + messaggio con la bozza corrente in JSON e la frase di correzione dell'utente; l'LLM restituisce la bozza completa aggiornata con lo stesso schema. Il prompt chiede di non cambiare i nomi delle voci non toccate e di usare così com'è un nuovo nome dato dall'utente ("non è pizza ma pizzette"). Il testo completo è in `app/ai/prompts.py`, che fa fede.
 
 ### 5.4 Schema di output
 
@@ -337,7 +341,15 @@ Per ogni voce della bozza:
 4. Conferma di un match probabile → salvataggio del nome detto in `product_alias`.
 5. Per `consume`/`discard`: se il prodotto non esiste o non ha lotti attivi, la voce è marcata ⚠️ e non viene applicata.
 
-Poiché il prompt contiene già i nomi esistenti, nella maggior parte dei casi l'LLM restituisce direttamente il nome canonico e basta il passo 2.
+Poiché il prompt contiene già i nomi esistenti, nella maggior parte dei casi l'LLM restituisce direttamente il nome canonico e basta il passo 2. Il prompt chiede però di riusare un nome esistente solo per lo **stesso** prodotto: prodotti simili ma diversi restano distinti ("pizzette" ≠ "pizza").
+
+**Nomi scelti dall'utente (dalla 1.3).** Un nome scritto tra virgolette (`"…"`, `“…”`, `«…»`) nel messaggio o nella correzione, oppure con *✏️ Nome* nella bozza, è *letterale*:
+- viene abbinato in modo deterministico alla voce dell'LLM con lo stesso nome normalizzato o, se manca, a quella più simile (`fuzz.WRatio` ≥ 60), di cui sostituisce il nome;
+- si collega a un prodotto solo se coincide con il suo nome canonico (anche al plurale/singolare), mai tramite sinonimi o fuzzy;
+- al salvataggio, se il nome era un sinonimo di un altro prodotto, il sinonimo viene tolto e nasce un prodotto nuovo;
+- la scelta resta valida nelle correzioni successive (flag `literal` della voce).
+
+I sinonimi imparati sono visibili e rimovibili dalla scheda prodotto (Telegram `🏷 Sinonimi`, web *Riconosciuto anche come*, API `DELETE /prodotti/{id}/sinonimi/{nome}`).
 
 ---
 
@@ -399,7 +411,8 @@ Tastiera inline: una riga per voce `[n ✅] [n 🗑] [n ⏰]` (max 20 voci; oltr
 |---|---|
 | `/start` | Se il `chat_id` è autorizzato mostra l'aiuto; altrimenti non risponde e scrive il `chat_id` nei log (utile alla prima configurazione). |
 | `/aiuto` | Esempi d'uso e comandi. |
-| `/scorte` | Inventario raggruppato per categoria: nome, quantità totale, scadenza più vicina con badge 🟢🟡🔴⛔. Ogni prodotto è un pulsante che apre la scheda. |
+| `/scorte` | Inventario raggruppato per categoria: nome, quantità totale, scadenza più vicina con badge 🟢🟡🔴⛔. Ogni prodotto è un pulsante che apre la scheda. In fondo `[📅 Per scadenza]` apre `/ordine`. |
+| `/ordine` | Ogni lotto attivo dalla scadenza più vicina alla più lontana (a parità di data per nome): `🔴 13/10/26 · Mozzarella · 2 pz`; lotti senza data in fondo sotto *Senza scadenza*. Un pulsante per prodotto apre la scheda; in fondo `[📂 Per categoria]` torna a `/scorte`. Callback `l:ord` / `l:cat` (nuovi messaggi). |
 | `/scadenze [giorni]` | Lotti in scadenza entro N giorni (default 7) più gli scaduti. |
 | `/cerca <testo>` | Prodotti corrispondenti (fuzzy) → scheda prodotto. |
 | `/annulla` | Annulla la bozza in corso. |
@@ -452,6 +465,8 @@ b) 2 pz · 18/10 🟢
 
 Pulsanti per lotto: `[a −1] [a ✅ Finito] [a 🗑]`; pulsanti prodotto: `[📂 Categoria]` (lista categorie), `[⏱ Preavviso]` (scelte rapide: *eredita*, 1, 2, 3, 5, 7 giorni; oppure testo libero `3,1`), `[✏️ Rinomina]`.
 
+Se il prodotto ha sinonimi, la scheda mostra "Riconosciuto anche come: …" e il pulsante `[🏷 Sinonimi (n)]`, che elenca i sinonimi come `[❌ nome]` (`p:unal:{id}:{indice}` sull'elenco ordinato, ricalcolato a ogni pressione) più `[↩️ Indietro]`. Tolto l'ultimo, torna la scheda.
+
 ---
 
 ### 9.4 Interfaccia web
@@ -465,6 +480,8 @@ Indirizzo: `http://IP-DEL-SERVER:8080`. Nessuna autenticazione (vedi §12).
 | `/prodotto/{id}/lotto` | POST | Aggiunge un lotto (`quantity`, `unit`, `expiry`) |
 | `/prodotto/{id}/modifica` | POST | Nome, categoria, avviso (`alert_mode` = inherit/custom, `alert_days`) |
 | `/prodotto/{id}/elimina` | POST | Elimina prodotto e lotti |
+| `/prodotto/{id}/sinonimo/elimina` | POST | Toglie un sinonimo (`alias`) |
+| `/api` | GET | Guida alle API per l'utente, con esempi già compilati con l'indirizzo del server (§9.5) |
 | `/lotto/{id}/meno`, `/lotto/{id}/finito`, `/lotto/{id}/buttato` | POST | Azioni rapide; `next` = pagina di ritorno (solo percorsi locali) |
 | `/lotto/{id}/modifica` | POST | Quantità, unità, scadenza |
 | `/aggiungi` | GET/POST | Aggiunta manuale (`name`, `quantity`, `unit`, `expiry`, `category_id`, `another`) |
@@ -480,6 +497,26 @@ Comportamento:
 - Stato della scadenza con gli stessi criteri del bot (§8): scaduto, da consumare subito (≤ soglia minima), scade presto (≤ soglia massima), va bene, senza data.
 - Date mostrate nel formato delle confezioni (`15.10.26`) con indicazione relativa ("scade domani", "tra 4 giorni").
 - Navigazione a schede in basso su telefono, in alto su schermi larghi; tema scuro automatico; focus visibile; nessuna animazione non richiesta.
+
+### 9.5 API JSON
+
+Sotto-applicazione FastAPI montata su `/api/v1` nello stesso processo (`app/web/api.py`); endpoint `async` con accesso sincrono al DB come il web. Nessuna autenticazione, per scelta dell'utente (§12). Campi in italiano senza accenti; date `AAAA-MM-GG`; unità `pz|g|kg|ml|l|conf`; stato di scadenza `scaduto|urgente|presto|ok|senza_data` (stessi criteri del §8); stato del lotto `attivo|consumato|buttato`. Errori `{"detail": "…"}`: 400 dati non validi (anche `InventoryError`), 404 non trovato, 409 lotto chiuso o prodotto senza lotti, 422 validazione. I corpi rifiutano campi sconosciuti.
+
+| Percorso | Metodo | Funzione |
+|---|---|---|
+| `/info` | GET | Versione, data, prodotti e lotti attivi, scaduti, da consumare subito |
+| `/categorie` | GET | Categorie con `id`, icona, preavviso, durata tipica |
+| `/scadenze?giorni=7` | GET | Lotti in scadenza entro N giorni, compresi gli scaduti |
+| `/prodotti` | GET | Prodotti con lotti attivi; `q`, `categoria_id`, `tutti`, `ordine=nome\|scadenza\|categoria` |
+| `/prodotti/{id}` | GET, PATCH, DELETE | Dettaglio (lotti, sinonimi, preavviso); modifica `nome`, `categoria_id`, `preavviso` (`null` = categoria); eliminazione |
+| `/prodotti/{id}/consuma`, `/prodotti/{id}/butta` | POST | FEFO: `quantita` (1), `unita`, `scadenza` |
+| `/prodotti/{id}/sinonimi/{nome}` | DELETE | Toglie un sinonimo |
+| `/lotti` | GET, POST | Lotti attivi per scadenza (`entro_giorni`, `prodotto_id`, `categoria_id`, `stato`); aggiunta come dal web (`nome`, `quantita`, `unita`, `scadenza`, `categoria_id`, `stima_scadenza`) |
+| `/lotti/{id}` | GET, PATCH | Dettaglio (anche chiuso); modifica `quantita`, `unita`, `scadenza` (`null` toglie la data) |
+| `/lotti/{id}/consuma`, `/lotti/{id}/butta` | POST | Tutto il lotto o `quantita` |
+| `/docs`, `/openapi.json` | GET | Documentazione interattiva (Swagger, grafica da CDN) e schema OpenAPI |
+
+La pagina `/api` del sito documenta ogni endpoint; un test verifica che nessun percorso dello schema OpenAPI manchi dalla pagina.
 
 ## 10. Configurazione
 
@@ -544,7 +581,7 @@ Procedura completa nel `README.md` del repository: bot Telegram, chiave OpenRout
 
 ## 12. Sicurezza
 
-- **Interfaccia web senza autenticazione, per scelta dell'utente:** chiunque raggiunga la porta 8080 può leggere e modificare la dispensa. Da usare solo in una rete locale fidata o via Tailscale; vietati port forwarding e tunnel pubblici. Mitigazioni: nessun segreto esposto dal web, redirect limitati a percorsi locali, eliminazione con conferma.
+- **Interfaccia web e API senza autenticazione, per scelta dell'utente:** chiunque raggiunga la porta 8080 può leggere e modificare la dispensa. Da usare solo in una rete locale fidata o via Tailscale; vietati port forwarding e tunnel pubblici. Mitigazioni: nessun segreto esposto dal web, redirect limitati a percorsi locali, eliminazione con conferma.
 
 - Tutti gli handler e le callback verificano `chat_id == TELEGRAM_ALLOWED_CHAT_ID`; il resto viene ignorato.
 - I `callback_data` hanno formato `azione:id` e vengono rivalidati sul DB (il lotto esiste ed è attivo).

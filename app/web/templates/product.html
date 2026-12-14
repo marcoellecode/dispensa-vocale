@@ -66,6 +66,24 @@
   </form>
 </section>
 
+{% if synonyms %}
+<section class="panel">
+  <h2>Riconosciuto anche come</h2>
+  <p class="muted">Sinonimi imparati dal bot: quando li dici o li scrivi intendo questo prodotto. Togli quelli sbagliati.</p>
+  <ul class="synonyms">
+    {% for a in synonyms %}
+    <li>
+      <span>{{ a }}</span>
+      <form method="post" action="/prodotto/{{ product.id }}/sinonimo/elimina">
+        <input type="hidden" name="alias" value="{{ a }}">
+        <button class="btn quiet" aria-label="Togli il sinonimo {{ a }}">Togli</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <form method="post" action="/prodotto/{{ product.id }}/elimina" class="danger"
       data-confirm="Eliminare {{ product.display_name }} e tutti i suoi lotti? Non si può annullare.">
   <button class="btn danger">Elimina prodotto</button>

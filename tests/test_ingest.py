@@ -10,7 +10,7 @@ from app.db.models import Draft, Product
 from app.db.session import session_scope
 from app.services import drafts, inventory
 from app.services.drafts import DraftError
-from app.services.ingest import build_context, finalize_items, items_for_llm
+from app.services.ingest import build_context, finalize_items, items_for_llm, quoted_names
 from tests.conftest import TODAY
 from tests.fakes import FakeChatClient, bad_request, connection_error, item
 
@@ -176,6 +176,48 @@ def test_correction_keeps_previous_decisions(db):
     assert corrected[0]["expiry_date"] == "2026-10-18"
 
 
+# ---------- nomi tra virgolette ----------
+
+def test_quoted_names():
+    assert quoted_names('2 "pizzette" al 20, «grana padano» e “olio  nuovo”') == [
+        "pizzette", "grana padano", "olio nuovo"]
+    assert quoted_names("l'olio e un po' di pane") == []  # gli apostrofi non contano
+    assert quoted_names('"   " e basta') == [] and quoted_names(None) == []
+
+
+def _finalize_literal(items, names, previous=None):
+    with session_scope() as s:
+        ictx = build_context(s, TODAY, "Europe/Rome")
+        return finalize_items(Extraction.model_validate({"items": items}), ictx, 0.7, previous,
+                              literal_names=names)
+
+
+def test_quoted_name_maps_to_closest_item(db):
+    _add_stock("pizza", "Surgelati", [date(2027, 1, 10)])
+    # l'LLM ha volto al singolare / agganciato a un nome esistente: vince il testo dell'utente
+    a, b, c = _finalize_literal([item("pane", None, category="Altro"),
+                                 item("pizzetta", "2026-10-20", 2, category="Surgelati"),
+                                 item("pizza", None, category="Surgelati")],
+                                ["Pizzette", "Pizza"])
+    assert (b["name"], b["display_name"], b["literal"], b["match"]) == ("pizzette", "Pizzette", True, "new")
+    assert (c["name"], c["literal"], c["match"]) == ("pizza", True, "sure")  # stesso nome esatto: è lei
+    assert a["literal"] is False and a["name"] == "pane"
+
+
+def test_quoted_name_without_matching_item_is_ignored(db):
+    [it] = _finalize_literal([item("latte", None, category="Latticini e formaggi")], ["detersivo"])
+    assert it["name"] == "latte" and it["literal"] is False
+
+
+def test_literal_flag_survives_correction(db):
+    _add_stock("pizza", "Surgelati", [date(2027, 1, 10)])
+    first = _finalize_literal([item("pizza", None, category="Surgelati")], ["pizzette"])
+    assert first[0]["name"] == "pizzette" and first[0]["match"] == "new"
+    # nella correzione l'LLM riceve "pizzette" e lo rimanda: resta un nome scelto dall'utente
+    again = _finalize([item("pizzette", "2026-10-25", category="Surgelati")], first)
+    assert again[0]["literal"] is True and again[0]["match"] == "new"
+
+
 def test_supersede_and_expire(db, today):
     from datetime import datetime
 
@@ -208,6 +250,7 @@ CTX = ExtractionContext(today=TODAY, tz="Europe/Rome", categories=["Latticini e 
 def test_system_prompt_contents():
     p = system_prompt(CTX)
     assert "2026-10-12 (lunedì)" in p and "latte intero, mozzarella" in p and "Latticini e formaggi, Altro" in p
+    assert '"pizzette" non è "pizza"' in p and "tra virgolette" in p
 
 
 def test_stt_vocabulary_limit():

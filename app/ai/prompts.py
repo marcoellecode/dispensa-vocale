@@ -24,8 +24,12 @@ Regole:
 - Una voce per ogni coppia prodotto+scadenza: "due yogurt al 20 e uno al 25" = due voci.
 - name: forma breve, singolare, minuscola, senza marca salvo sia distintiva
   (es. "latte intero", "mozzarella", "yogurt greco").
-- Se il prodotto corrisponde a uno di questi nomi esistenti, usa ESATTAMENTE quel nome:
-  {existing_names}
+- Se l'utente scrive un nome tra virgolette ("…" o «…»), usa come name ESATTAMENTE quel testo,
+  senza volgerlo al singolare e senza sostituirlo con un nome esistente.
+- Prodotti già in dispensa: {existing_names}
+  Usa uno di questi nomi solo se è lo STESSO prodotto (detto al plurale, con un sinonimo o
+  trascritto male). Prodotti simili ma diversi restano distinti, con il loro nome:
+  "pizzette" non è "pizza", "yogurt greco" non è "yogurt", "panini" non è "pane".
 - expiry_date in YYYY-MM-DD. Anno mancante → prima data futura (oggi incluso).
   Solo mese/anno → ultimo giorno del mese. Espressioni relative → calcolale da oggi.
   Nessuna data → null. Per consume/discard → null salvo che l'utente indichi un lotto.
@@ -44,8 +48,10 @@ L'utente chiede questa correzione:
 «{correction}»
 
 Applica la correzione e restituisci la bozza COMPLETA aggiornata, con lo stesso schema.
-Mantieni invariate le voci non interessate dalla correzione.
-Se l'utente aggiunge prodotti, aggiungili; se chiede di toglierli, rimuovili."""
+Mantieni invariate le voci non interessate dalla correzione (anche i loro nomi).
+Se l'utente aggiunge prodotti, aggiungili; se chiede di toglierli, rimuovili.
+Se l'utente dà a una voce un nuovo nome ("si chiamano pizzette", "non è pizza ma pizzette"),
+usa quel nome così com'è, senza sostituirlo con un nome già in dispensa."""
 
 RETRY_TEMPLATE = """La tua risposta precedente non era valida: {error}
 Rispondi di nuovo con SOLO il JSON conforme allo schema."""

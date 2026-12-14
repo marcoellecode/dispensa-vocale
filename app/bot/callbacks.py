@@ -1,4 +1,4 @@
-"""Pulsanti inline: bozza (d:), prodotto (p:), lotto (b:), avvisi (n:)."""
+"""Pulsanti inline: bozza (d:), prodotto (p:), lotto (b:), avvisi (n:), elenchi (l:)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await _batch(update, context, data.split(":"))
         elif prefix == "n":
             await _notification(update, context, data.split(":"))
+        elif prefix == "l":
+            await _lists(update, data.split(":"))
         else:
             await query.answer()
     except BadRequest as exc:
@@ -250,7 +252,45 @@ async def _product(update: Update, context: ContextTypes.DEFAULT_TYPE, parts: li
             await _safe_answer(query)
             await query.message.reply_text(f"✏️ Scrivi il nuovo nome per <b>{escape(product.display_name)}</b>.")
             return
+
+        if action == "syn":
+            text, kb = render.synonym_picker(product, inventory.aliases(s, pid))
+            await _safe_answer(query)
+            await query.edit_message_text(text, reply_markup=kb)
+            return
+
+        if action == "unal":
+            synonyms = inventory.aliases(s, pid)
+            try:
+                alias = synonyms[int(parts[3])]
+            except (ValueError, IndexError):
+                await _safe_answer(query, "Sinonimo non trovato.")
+                return
+            inventory.remove_alias(s, pid, alias)
+            synonyms.remove(alias)
+            if synonyms:
+                text, kb = render.synonym_picker(product, synonyms)
+            else:
+                text, kb = render.product_card(s, product, today)
+            await _safe_answer(query, f"«{alias}» non è più un sinonimo di {product.display_name}")
+            await query.edit_message_text(text, reply_markup=kb)
+            return
     await _safe_answer(query)
+
+
+# ---------- elenchi ----------
+
+async def _lists(update: Update, parts: list[str]) -> None:
+    """Passa da /scorte (per categoria) a /ordine (per scadenza) e viceversa, in nuovi messaggi."""
+    query = update.callback_query
+    with session_scope() as s:
+        if parts[1] == "ord":
+            messages = render.order_messages(s, clock.today())
+        else:
+            messages = render.stock_messages(s, clock.today())
+    await _safe_answer(query)
+    for text, kb in messages:
+        await query.message.reply_text(text, reply_markup=kb)
 
 
 # ---------- lotto (scheda prodotto) ----------

@@ -76,6 +76,19 @@ def test_search_and_category_filter(client):
     assert "Nessun prodotto trovato" in html and "/aggiungi?nome=biscotti" in html
 
 
+def test_product_synonyms_panel_and_removal(client):
+    pid, _ = _stock("pizza", "Surgelati", TODAY + timedelta(days=60))
+    with session_scope() as s:
+        inventory.add_alias(s, pid, "pizzette")
+    html = client.get(f"/prodotto/{pid}").text
+    assert "Riconosciuto anche come" in html and "<span>pizzette</span>" in html
+    r = client.post(f"/prodotto/{pid}/sinonimo/elimina", data={"alias": "pizzette"})
+    assert r.status_code == 303 and _flash(r)["text"] == "«pizzette» non è più un sinonimo"
+    assert "Riconosciuto anche come" not in client.get(f"/prodotto/{pid}").text
+    r = client.post(f"/prodotto/{pid}/sinonimo/elimina", data={"alias": "pizzette"})
+    assert _flash(r)["kind"] == "error"
+
+
 def test_batch_actions(client):
     pid, bid = _stock("yogurt", "Latticini e formaggi", TODAY + timedelta(days=2), 3)
     r = client.post(f"/lotto/{bid}/meno", data={"next": "/scadenze"})

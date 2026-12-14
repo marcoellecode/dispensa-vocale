@@ -21,7 +21,7 @@ Detti la spesa a voce su Telegram, il bot la trascrive e tiene l'inventario dell
 5. [Installazione B — CasaOS](#5-installazione-b--casaos)
 6. [Primo avvio: autorizza la tua chat e imposta il bot](#6-primo-avvio-autorizza-la-tua-chat-e-imposta-il-bot)
 7. [Interfaccia web](#7-interfaccia-web)
-8. [Uso quotidiano](#8-uso-quotidiano)
+8. [Uso quotidiano](#8-uso-quotidiano) — con le [API per altri programmi](#81-api-per-altri-programmi)
 9. [Aggiornare l'app](#9-aggiornare-lapp)
 10. [Backup e ripristino](#10-backup-e-ripristino)
 11. [Risoluzione problemi](#11-risoluzione-problemi)
@@ -256,7 +256,8 @@ Per esempio `http://192.168.1.50:8080`; in CasaOS basta cliccare l'icona dell'ap
 | **Scheda prodotto** | Lotti con *−1*, *Finito*, *Buttato*; *Modifica lotto* per correggere quantità, unità e data; aggiunta di un lotto; nome, categoria e avviso personalizzato; eliminazione del prodotto. |
 | **Scadenze** | Cosa scade nei prossimi 3, 7, 14 o 30 giorni, con le stesse azioni rapide. Il numero rosso sulla scheda indica i prodotti scaduti o da consumare subito. |
 | **Aggiungi** | Aggiunta manuale: nome (con suggerimenti dai prodotti già noti), quantità, unità, scadenza, categoria. Se il prodotto esiste già, diventa un nuovo lotto. Senza data, la scadenza viene stimata dalla categoria. |
-| **Impostazioni** | Orario del riepilogo, avvisi per categoria, costi API del mese, download CSV. |
+| **Impostazioni** | Orario del riepilogo, avvisi per categoria, costi API del mese, download CSV, link alla guida delle API. |
+| **API** (`/api`) | Pagina che spiega come leggere e modificare la dispensa da altri programmi: vedi [§8.1](#81-api-per-altri-programmi). |
 
 Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede subito dall'altra.
 
@@ -272,8 +273,10 @@ Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede s
 | Correggere una bozza | *Correggi*, oppure rispondi alla bozza con la correzione | — |
 | Correggere una singola voce della bozza | *✏️ 1, 2…* → *Nome* o *Scadenza* (scritti), *Categoria* (pulsanti) | — |
 | Prodotto ambiguo (≈) | *✔ è lui* (il bot impara il sinonimo) o *🆕 nuovo* | — |
+| Dare un nome preciso a un prodotto | Scrivilo tra virgolette: *2 "pizzette" al 20*, anche in *Correggi* | *Aggiungi* |
+| Togliere un sinonimo sbagliato | Scheda prodotto → *🏷 Sinonimi* | Scheda prodotto → *Riconosciuto anche come* |
 | Segnare un consumo | «ho finito il latte», «ho buttato lo yogurt» | *Finito*, *Buttato*, *−1* |
-| Vedere la dispensa | `/scorte`, `/cerca mozzarella` | *Dispensa* |
+| Vedere la dispensa | `/scorte` (per categoria), `/ordine` (per scadenza), `/cerca mozzarella` | *Dispensa* |
 | Vedere cosa scade | `/scadenze`, `/scadenze 14` | *Scadenze* |
 | Correggere quantità o data di un lotto | — | Scheda prodotto → *Modifica lotto* |
 | Preavviso per categoria | `/soglie latticini 5,2` | *Impostazioni* |
@@ -283,6 +286,28 @@ Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede s
 | Spesa API del mese | `/costi` | *Impostazioni* |
 
 Gli avvisi: ogni lotto viene notificato una sola volta per ciascuna soglia (es. `3,1` = 3 giorni prima e il giorno prima), più il giorno della scadenza e il giorno dopo. Il pulsante *⏰* nel riepilogo rimanda a domani. Se il server era spento all'orario del riepilogo, il messaggio arriva appena riparte.
+
+**`/ordine`** elenca ogni confezione (lotto) dalla scadenza più vicina alla più lontana, così vedi subito cosa consumare prima; quelle senza data sono in fondo. I pulsanti *📅 Per scadenza* e *📂 Per categoria* passano da `/scorte` a `/ordine` e viceversa.
+
+**Nomi:** il bot riusa i nomi dei prodotti già in dispensa solo se è lo stesso prodotto (plurale, sinonimo). Se vuoi essere sicuro del nome, scrivilo tra virgolette (`"…"` o `«…»`): viene usato così com'è e non viene mai collegato a un altro prodotto o a un sinonimo. Lo stesso vale per il nome scritto con *✏️ Nome* nella bozza.
+
+### 8.1 API per altri programmi
+
+L'app ha delle API JSON per leggere e modificare la dispensa da altri programmi: Comandi Rapidi di iPhone, Home Assistant, script. La guida completa, con gli esempi già pronti con l'indirizzo del tuo server, è nel sito: **Impostazioni → Come usare le API** (`http://IP-DEL-SERVER:8080/api`).
+
+In breve, l'indirizzo di base è `http://IP-DEL-SERVER:8080/api/v1`:
+
+| Richiesta | Cosa fa |
+|---|---|
+| `GET /info` | Riepilogo: quanti prodotti, lotti, scaduti |
+| `GET /prodotti` | Prodotti con quantità, scadenza più vicina e lotti (`?ordine=scadenza`, `?q=latte`) |
+| `GET /lotti` | Lotti dal più vicino alla scadenza (`?entro_giorni=7`) |
+| `GET /scadenze?giorni=7` | Cosa scade entro N giorni, compresi gli scaduti |
+| `POST /lotti` | Aggiunge: `{"nome": "mozzarella", "quantita": 2, "scadenza": "2026-12-24"}` |
+| `POST /prodotti/{id}/consuma` | Consuma dal lotto che scade prima |
+| `PATCH /lotti/{id}` | Corregge quantità, unità o scadenza |
+
+Le API non chiedono password, come il resto del sito (vedi [Sicurezza](#12-sicurezza)). La documentazione tecnica completa è in `/api/v1/docs`.
 
 ---
 
@@ -362,7 +387,7 @@ sudo docker start dispensa-vocale
 
 ## 12. Sicurezza
 
-- **L'interfaccia web non ha login, per scelta.** Chiunque raggiunga la porta 8080 può vedere e modificare la dispensa. Va bene in una rete di casa fidata e via Tailscale. **Non** pubblicarla su Internet: niente port forwarding sul router, niente tunnel pubblici.
+- **L'interfaccia web e le API non hanno login, per scelta.** Chiunque raggiunga la porta 8080 può vedere e modificare la dispensa. Va bene in una rete di casa fidata e via Tailscale. **Non** pubblicarla su Internet: niente port forwarding sul router, niente tunnel pubblici.
 - Il bot risponde solo alla tua chat e comunica solo in uscita.
 - Token e chiave stanno solo nel `.env` (Docker) o nelle impostazioni dell'app (CasaOS), mai su GitHub: il `.gitignore` esclude il `.env`.
 - Nei log token e chiavi sono sostituiti da `***`.

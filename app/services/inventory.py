@@ -40,7 +40,13 @@ def category_by_name(session: Session, name: str) -> Category:
     return cat
 
 
-def get_or_create_product(session: Session, name: str, category_name: str, unit: str) -> Product:
+def get_or_create_product(session: Session, name: str, category_name: str, unit: str,
+                          literal: bool = False) -> Product:
+    """Prodotto con quel nome (o sinonimo), creato se manca.
+
+    Con `literal` (nome scritto tra virgolette o con ✏️ Nome) i sinonimi non valgono: se il nome
+    era un sinonimo di un altro prodotto, il sinonimo viene tolto e nasce un prodotto nuovo.
+    """
     key = normalize(name)
     if not key:
         raise InventoryError("Nome prodotto vuoto")
@@ -48,7 +54,10 @@ def get_or_create_product(session: Session, name: str, category_name: str, unit:
     if product:
         return product
     alias = session.get(ProductAlias, key)
-    if alias:
+    if alias and literal:
+        session.delete(alias)
+        session.flush()
+    elif alias:
         return session.get(Product, alias.product_id)
     product = Product(
         name=key,
@@ -68,6 +77,20 @@ def add_alias(session: Session, product_id: int, spoken_name: str) -> None:
         return
     if session.get(ProductAlias, key) is None and session.scalar(select(Product).where(Product.name == key)) is None:
         session.add(ProductAlias(alias=key, product_id=product_id))
+
+
+def aliases(session: Session, product_id: int) -> list[str]:
+    """Sinonimi imparati (con ✔ è lui o con una rinomina), in ordine alfabetico."""
+    return sorted(session.scalars(select(ProductAlias.alias).where(ProductAlias.product_id == product_id)))
+
+
+def remove_alias(session: Session, product_id: int, alias: str) -> bool:
+    row = session.get(ProductAlias, alias)
+    if row is None or row.product_id != product_id:
+        return False
+    session.delete(row)
+    session.flush()
+    return True
 
 
 def rename_product(session: Session, product: Product, new_name: str) -> None:
@@ -101,6 +124,12 @@ def active_batches(session: Session, product_id: int | None = None) -> list[Batc
 def sort_fefo(batches: list[Batch]) -> list[Batch]:
     """First-expired-first-out: scadenza più vicina prima, lotti senza data in fondo."""
     return sorted(batches, key=lambda b: (b.expiry_date is None, b.expiry_date or date.max, b.id or 0))
+
+
+def batches_by_expiry(session: Session) -> list[Batch]:
+    """Tutti i lotti attivi dal più vicino alla scadenza; a parità di data in ordine di nome."""
+    return sorted(active_batches(session), key=lambda b: (
+        b.expiry_date is None, b.expiry_date or date.max, b.product.display_name.lower(), b.id))
 
 
 def add_batch(

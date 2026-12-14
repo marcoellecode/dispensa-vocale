@@ -149,6 +149,14 @@ async def cmd_stock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 @restricted
+async def cmd_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    with session_scope() as s:
+        messages = render.order_messages(s, clock.today())
+    for text, kb in messages:
+        await update.effective_message.reply_text(text, reply_markup=kb)
+
+
+@restricted
 async def cmd_expiring(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     days = 7
     if context.args:

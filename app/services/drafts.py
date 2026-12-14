@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Category, Draft, Product
 from app.services import inventory
 from app.services.dates import parse_italian_date
-from app.services.reconcile import load_catalog, match_name
+from app.services.reconcile import load_catalog, match_literal
 from app.services.text import display_name, normalize
 
 log = logging.getLogger(__name__)
@@ -144,7 +144,7 @@ def _estimate_expiry(item: dict, category: Category | None, today: date) -> None
 
 
 def rename_item(session: Session, draft: Draft, index: int, new_name: str, today: date) -> dict:
-    """Nome scritto dall'utente: collega solo i prodotti che corrispondono con certezza."""
+    """Nome scritto dall'utente: vale così com'è e collega solo un prodotto con lo stesso nome."""
     items, item = editable_item(draft, index)
     name = " ".join((new_name or "").split())
     if not normalize(name):
@@ -157,9 +157,10 @@ def rename_item(session: Session, draft: Draft, index: int, new_name: str, today
     item["confidence"] = 1.0
     item["resolved"] = True  # una correzione successiva non deve richiedere di nuovo ✔ / 🆕
     item["save_alias"] = False
+    item["literal"] = True
     item["warnings"] = [w for w in item.get("warnings") or [] if w not in NAME_WARNINGS]
 
-    m = match_name(name, load_catalog(session))
+    m = match_literal(name, load_catalog(session))
     product = session.get(Product, m.product_id) if m.kind == "sure" and m.product_id else None
     if product is not None:
         item.update(match="sure", product_id=product.id, matched_name=product.display_name)
@@ -252,12 +253,10 @@ def confirm(session: Session, draft: Draft, today: date) -> ConfirmSummary:
     for item in draft.items_list:
         expiry = date.fromisoformat(item["expiry_date"]) if item.get("expiry_date") else None
         if item["action"] == "add":
-            if item.get("product_id"):
-                product = session.get(Product, item["product_id"])
-                if product is None:
-                    product = inventory.get_or_create_product(session, item["name"], item["category"], item["unit"])
-            else:
-                product = inventory.get_or_create_product(session, item["name"], item["category"], item["unit"])
+            product = session.get(Product, item["product_id"]) if item.get("product_id") else None
+            if product is None:
+                product = inventory.get_or_create_product(session, item["name"], item["category"], item["unit"],
+                                                          literal=bool(item.get("literal")))
             if item.get("save_alias"):
                 inventory.add_alias(session, product.id, item["name"])
             _, merged = inventory.add_batch(

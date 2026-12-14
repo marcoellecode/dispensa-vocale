@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}API · Dispensa{% endblock %}
+{% block content %}
+<a class="back" href="/impostazioni">Impostazioni</a>
+<h1>API per altri programmi</h1>
+<p class="lead">Con le API un altro programma può leggere la dispensa e modificarla: Comandi Rapidi di iPhone,
+Home Assistant, uno script. Si scambiano dati in formato JSON.</p>
+
+<section class="panel">
+  <h2>Indirizzo</h2>
+  <p>Tutte le richieste partono da questo indirizzo:</p>
+  <pre class="code"><code>{{ base }}</code></pre>
+  <p class="muted">Da fuori casa usa l'indirizzo Tailscale del server al posto di quello qui sopra, sempre con <code>:8080/api/v1</code>.</p>
+  <p>Prova subito dal browser: <a href="{{ base }}/info">{{ base }}/info</a> e
+    <a href="{{ base }}/prodotti?ordine=scadenza">{{ base }}/prodotti?ordine=scadenza</a>.</p>
+</section>
+
+<section class="panel warn">
+  <h2>Sicurezza</h2>
+  <p>Le API non chiedono password, come il resto del sito: chiunque raggiunga la porta 8080 può leggere e modificare la dispensa.
+  Usale solo nella rete di casa o via Tailscale e <b>non aprire la porta 8080 sul router</b>.</p>
+</section>
+
+<section class="panel">
+  <h2>Regole comuni</h2>
+  <ul class="plain">
+    <li>Le risposte sono in JSON. Per inviare dati usa il metodo indicato e l'intestazione <code>Content-Type: application/json</code>.</li>
+    <li>Date nel formato <code>AAAA-MM-GG</code>, per esempio <code>2026-12-24</code>.</li>
+    <li>Unità: {% for u in UNITS %}<code>{{ u }}</code>{{ ', ' if not loop.last }}{% endfor %}.</li>
+    <li>Stato di scadenza: <code>scaduto</code>, <code>urgente</code> (da consumare subito), <code>presto</code>, <code>ok</code>, <code>senza_data</code>.
+      Dipende dai giorni di preavviso del prodotto o della categoria.</li>
+    <li>Un <b>prodotto</b> (es. Mozzarella) ha uno o più <b>lotti</b>: confezioni con la stessa scadenza. Ogni lotto ha il suo <code>id</code>.</li>
+    <li>In caso di errore la risposta ha un codice diverso da 2xx e il messaggio in <code>{"detail": "…"}</code>:
+      <code>400</code> dati non validi, <code>404</code> non trovato, <code>409</code> lotto già chiuso o prodotto esaurito, <code>422</code> campo mancante o del tipo sbagliato.</li>
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>Cosa si può fare</h2>
+
+  <h3>Dispensa</h3>
+  <ul class="endpoints">
+    <li><code><b>GET</b> /info</code><span>Riepilogo: versione, data di oggi, quanti prodotti e lotti, quanti scaduti.</span></li>
+    <li><code><b>GET</b> /scadenze?giorni=7</code><span>Lotti che scadono entro N giorni, compresi quelli già scaduti.</span></li>
+    <li><code><b>GET</b> /categorie</code><span>Categorie con il loro <code>id</code>, preavviso e durata tipica.</span></li>
+  </ul>
+
+  <h3>Prodotti</h3>
+  <ul class="endpoints">
+    <li><code><b>GET</b> /prodotti</code><span>Prodotti in dispensa con quantità, scadenza più vicina, stato e lotti.
+      Filtri facoltativi: <code>q</code> (cerca per nome), <code>categoria_id</code>, <code>tutti=true</code> (anche quelli finiti),
+      <code>ordine=nome|scadenza|categoria</code>.</span></li>
+    <li><code><b>GET</b> /prodotti/{id}</code><span>Un prodotto con tutti i lotti e i sinonimi.</span></li>
+    <li><code><b>PATCH</b> /prodotti/{id}</code><span>Cambia <code>nome</code>, <code>categoria_id</code> o <code>preavviso</code>
+      (es. <code>[3, 1]</code>; <code>null</code> = come la categoria). Invia solo i campi da cambiare.</span></li>
+    <li><code><b>POST</b> /prodotti/{id}/consuma</code><span>Consuma una quantità partendo dal lotto che scade prima.
+      Corpo facoltativo: <code>{"quantita": 1, "unita": "pz", "scadenza": "…"}</code>.</span></li>
+    <li><code><b>POST</b> /prodotti/{id}/butta</code><span>Come <i>consuma</i>, ma segna come buttato.</span></li>
+    <li><code><b>DELETE</b> /prodotti/{id}/sinonimi/{nome}</code><span>Toglie un sinonimo imparato dal bot.</span></li>
+    <li><code><b>DELETE</b> /prodotti/{id}</code><span>Elimina il prodotto con tutti i lotti e la loro storia. Non si può annullare.</span></li>
+  </ul>
+
+  <h3>Lotti</h3>
+  <ul class="endpoints">
+    <li><code><b>GET</b> /lotti</code><span>Tutti i lotti dal più vicino alla scadenza. Filtri facoltativi: <code>entro_giorni</code>,
+      <code>prodotto_id</code>, <code>categoria_id</code>, <code>stato</code>.</span></li>
+    <li><code><b>POST</b> /lotti</code><span>Aggiunge alla dispensa. Se il nome corrisponde a un prodotto esistente il lotto va a lui,
+      altrimenti nasce un prodotto nuovo. Campi: <code>nome</code> (obbligatorio), <code>quantita</code> (1),
+      <code>unita</code> (pz), <code>scadenza</code>, <code>categoria_id</code> (solo per prodotti nuovi),
+      <code>stima_scadenza</code> (true: senza scadenza la stima dalla categoria).</span></li>
+    <li><code><b>GET</b> /lotti/{id}</code><span>Un lotto, anche se già consumato o buttato.</span></li>
+    <li><code><b>PATCH</b> /lotti/{id}</code><span>Corregge <code>quantita</code>, <code>unita</code> o <code>scadenza</code>
+      (<code>null</code> toglie la data). Quantità 0 = finito.</span></li>
+    <li><code><b>POST</b> /lotti/{id}/consuma</code><span>Consuma tutto il lotto, o solo <code>{"quantita": 2}</code>.</span></li>
+    <li><code><b>POST</b> /lotti/{id}/butta</code><span>Butta tutto il lotto, o solo una parte.</span></li>
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>Esempi</h2>
+  <p>Con <code>curl</code>, da un terminale. Al posto di <code>12</code> metti l'<code>id</code> vero, che trovi negli elenchi.</p>
+
+  <h3>Cosa scade prima</h3>
+  <pre class="code"><code>curl "{{ base }}/lotti?entro_giorni=7"</code></pre>
+
+  <h3>Aggiungere due mozzarelle</h3>
+  <pre class="code"><code>curl -X POST "{{ base }}/lotti" \
+  -H "Content-Type: application/json" \
+  -d '{"nome": "mozzarella", "quantita": 2, "scadenza": "2026-12-24"}'</code></pre>
+
+  <h3>Ho mangiato un vasetto di yogurt</h3>
+  <pre class="code"><code>curl -X POST "{{ base }}/prodotti/12/consuma" \
+  -H "Content-Type: application/json" \
+  -d '{"quantita": 1}'</code></pre>
+
+  <h3>Correggere la scadenza di un lotto</h3>
+  <pre class="code"><code>curl -X PATCH "{{ base }}/lotti/34" \
+  -H "Content-Type: application/json" \
+  -d '{"scadenza": "2027-01-15"}'</code></pre>
+
+  <h3>Come risponde</h3>
+  <pre class="code"><code>[
+  {
+    "id": 34, "prodotto_id": 12, "prodotto": "Mozzarella", "categoria": "Latticini e formaggi",
+    "quantita": 2, "unita": "pz", "scadenza": "2026-12-24", "scadenza_stimata": false,
+    "giorni_alla_scadenza": 3, "stato": "urgente", "stato_lotto": "attivo", "acquistato_il": "2026-12-14"
+  }
+]</code></pre>
+</section>
+
+<section class="panel">
+  <h2>Comandi Rapidi di iPhone</h2>
+  <ol class="plain">
+    <li>Crea un comando rapido e aggiungi l'azione <b>Ottieni contenuti dell'URL</b>.</li>
+    <li>URL: <code>{{ base }}/lotti?entro_giorni=3</code> per leggere, oppure <code>{{ base }}/lotti</code> per aggiungere.</li>
+    <li>Per aggiungere: <b>Metodo</b> POST, <b>Corpo richiesta</b> JSON, con i campi <code>nome</code>, <code>quantita</code> e <code>scadenza</code>.</li>
+    <li>Per leggere la risposta usa <b>Ottieni valore del dizionario</b> (per esempio la chiave <code>prodotto</code>).</li>
+  </ol>
+  <p class="muted">Fuori casa funziona solo con Tailscale acceso sull'iPhone.</p>
+</section>
+
+<section class="panel">
+  <h2>Home Assistant</h2>
+  <p>Un sensore con il numero di prodotti scaduti, aggiornato ogni 30 minuti (in <code>configuration.yaml</code>):</p>
+  <pre class="code"><code>rest:
+  - resource: "{{ base }}/info"
+    scan_interval: 1800
+    sensor:
+      - name: "Dispensa scaduti"
+        value_template: "{{ '{{' }} value_json.scaduti {{ '}}' }}"
+      - name: "Dispensa da consumare subito"
+        value_template: "{{ '{{' }} value_json.da_consumare_subito {{ '}}' }}"</code></pre>
+</section>
+
+<section class="panel">
+  <h2>Categorie</h2>
+  <p class="muted">Gli <code>id</code> da usare in <code>categoria_id</code>.</p>
+  <ul class="endpoints compact">
+    {% for c in categories %}<li><code>{{ c.id }}</code><span>{{ c.icon }} {{ c.name }}</span></li>{% endfor %}
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>Documentazione tecnica</h2>
+  <p><a href="{{ base }}/docs">Documentazione interattiva</a>: tutti i campi, con la possibilità di provare le richieste dal browser
+    (la pagina carica la sua grafica da internet).</p>
+  <p><a href="{{ base }}/openapi.json">Descrizione OpenAPI</a> in JSON, per i programmi che la sanno leggere. Versione {{ version }}.</p>
+</section>
+{% endblock %}
