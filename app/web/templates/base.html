@@ -13,7 +13,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/static/icon-180.png">
   <link rel="icon" type="image/png" href="/static/icon-180.png">
-  <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
   <header class="top">
@@ -37,6 +37,10 @@
     <a href="/aggiungi" class="add {{ 'on' if active == 'add' }}" {{ 'aria-current=page' if active == 'add' }}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>Aggiungi</span>
+    </a>
+    <a href="/storico" class="{{ 'on' if active == 'history' }}" {{ 'aria-current=page' if active == 'history' }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4M12 8v4l3 2"/></svg>
+      <span>Storico</span>
     </a>
     <a href="/impostazioni" class="{{ 'on' if active == 'settings' }}" {{ 'aria-current=page' if active == 'settings' }}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>

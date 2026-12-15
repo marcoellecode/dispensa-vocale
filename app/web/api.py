@@ -8,7 +8,7 @@ le scritture su SQLite restano nel thread dell'event loop. Un errore sollevato d
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -21,7 +21,7 @@ from app import __version__, clock
 from app.db.models import Batch, Category, Product
 from app.db.seed import DEFAULT_CATEGORY
 from app.db.session import session_scope
-from app.services import inventory, notifier, preferences
+from app.services import history, inventory, notifier, preferences
 from app.services.dates import format_alert_days
 from app.services.inventory import InventoryError
 from app.services.reconcile import search_products
@@ -29,6 +29,7 @@ from app.services.reconcile import search_products
 Unita = Literal["pz", "g", "kg", "ml", "l", "conf"]
 Stato = Literal["scaduto", "urgente", "presto", "ok", "senza_data"]
 StatoLotto = Literal["attivo", "consumato", "buttato"]
+TipoMovimento = Literal["aggiunto", "consumato", "buttato", "modificato", "eliminato"]
 
 STATO = {"⛔": "scaduto", "🔴": "urgente", "🟡": "presto", "🟢": "ok", "⚪": "senza_data"}
 STATO_LOTTO = {inventory.ACTIVE: "attivo", inventory.CONSUMED: "consumato", inventory.DISCARDED: "buttato"}
@@ -134,6 +135,21 @@ class Movimento(BaseModel):
     lotti: list[Lotto] = Field(description="Lotti toccati, con la quantità rimasta")
 
 
+class VoceStorico(BaseModel):
+    id: int
+    quando: datetime = Field(description="Data e ora locali (solo la data è certa se ricostruito)")
+    tipo: TipoMovimento
+    prodotto_id: int | None = Field(description="null se il prodotto è stato eliminato")
+    prodotto: str
+    lotto_id: int | None
+    quantita: float | None = Field(description="null se non nota (movimenti ricostruiti)")
+    unita: str | None
+    scadenza: date | None
+    origine: Literal["telegram", "web", "api"] | None = Field(description="Da dove è stata fatta l'operazione")
+    nota: str | None = Field(description="Per «modificato»: cosa è cambiato")
+    ricostruito: bool = Field(description="Ricostruito dai dati precedenti alla versione 1.4")
+
+
 class ModificaProdotto(Strict):
     nome: str | None = Field(None, min_length=1, max_length=80)
     categoria_id: int | None = None
@@ -225,6 +241,22 @@ def create_api() -> FastAPI:
         today = clock.today()
         with session_scope() as s:
             return [lotto(s, b, today) for b in notifier.upcoming(s, today, giorni)]
+
+    @api.get("/storico", response_model=list[VoceStorico], tags=["Dispensa"],
+             summary="Storico di aggiunte, consumi, scarti e modifiche, dal più recente")
+    async def movements(
+        giorni: int = Query(30, ge=0, le=3650, description="Ultimi N giorni, oggi compreso; 0 = tutto"),
+        prodotto_id: int | None = None,
+        tipo: TipoMovimento | None = None,
+        limite: int = Query(200, ge=1, le=1000),
+    ):
+        with session_scope() as s:
+            items = history.movements(s, since=history.since_days(giorni, clock.today()), product_id=prodotto_id,
+                                      kind=tipo, limit=limite)
+            return [VoceStorico(id=m.id, quando=m.at, tipo=m.kind, prodotto_id=m.product_id,
+                                prodotto=history.name_of(m), lotto_id=m.batch_id, quantita=m.quantity, unita=m.unit,
+                                scadenza=m.expiry_date, origine=m.source, nota=m.note, ricostruito=m.reconstructed)
+                    for m in items]
 
     # ----- prodotti -----
 

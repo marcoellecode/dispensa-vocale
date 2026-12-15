@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import history_list %}
+{% block title %}Storico · Dispensa{% endblock %}
+{% block content %}
+{% if product %}<a class="back" href="/prodotto/{{ product.id }}">{{ product.display_name }}</a>{% endif %}
+<h1>{% if product %}Storico di {{ product.display_name }}{% else %}Storico{% endif %}</h1>
+
+<nav class="segmented" aria-label="Periodo">
+  {% for g, label in ranges %}
+  <a href="/storico?giorni={{ g }}{% if product %}&prodotto={{ product.id }}{% endif %}{% if tipo %}&tipo={{ tipo }}{% endif %}"
+     class="{{ 'on' if g == giorni }}" {{ 'aria-current=true' if g == giorni }}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+<form method="get" action="/storico" class="inline filter">
+  <input type="hidden" name="giorni" value="{{ giorni }}">
+  {% if product %}<input type="hidden" name="prodotto" value="{{ product.id }}">{% endif %}
+  <label>Mostra
+    <select name="tipo">
+      <option value="">Tutti i movimenti</option>
+      {% for k, label in kinds %}<option value="{{ k }}" {{ 'selected' if k == tipo }}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <button class="btn">Filtra</button>
+  {% if product %}<a class="btn quiet" href="/storico?giorni={{ giorni }}{% if tipo %}&tipo={{ tipo }}{% endif %}">Tutti i prodotti</a>{% endif %}
+</form>
+
+{% if not days %}
+<div class="empty">
+  <p>Nessun movimento in questo periodo.</p>
+  {% if giorni %}<a class="btn" href="/storico?giorni=0{% if product %}&prodotto={{ product.id }}{% endif %}">Guarda tutto lo storico</a>{% endif %}
+</div>
+{% else %}
+<p class="lead counts">
+  {% for icon, n, label in counts %}<span><span aria-hidden="true">{{ icon }}</span> <b>{{ n }}</b> {{ label }}</span>{% endfor %}
+</p>
+{% for d in days %}
+<section class="day">
+  <h2>{{ d.label }}</h2>
+  {{ history_list(d.rows, not product, false) }}
+</section>
+{% endfor %}
+{% if truncated %}<p class="muted">Mostro gli ultimi {{ limit }} movimenti: restringi il periodo o filtra per tipo per vedere quelli prima.</p>{% endif %}
+{% if reconstructed %}<p class="muted"><b>≈</b> ricostruito dai dati salvati prima della versione 1.4: orari e quantità possono mancare.</p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -256,6 +256,7 @@ Per esempio `http://192.168.1.50:8080`; in CasaOS basta cliccare l'icona dell'ap
 | **Scheda prodotto** | Lotti con *−1*, *Finito*, *Buttato*; *Modifica lotto* per correggere quantità, unità e data; aggiunta di un lotto; nome, categoria e avviso personalizzato; eliminazione del prodotto. |
 | **Scadenze** | Cosa scade nei prossimi 3, 7, 14 o 30 giorni, con le stesse azioni rapide. Il numero rosso sulla scheda indica i prodotti scaduti o da consumare subito. |
 | **Aggiungi** | Aggiunta manuale: nome (con suggerimenti dai prodotti già noti), quantità, unità, scadenza, categoria. Se il prodotto esiste già, diventa un nuovo lotto. Senza data, la scadenza viene stimata dalla categoria. |
+| **Storico** | Tutte le aggiunte, i consumi, gli scarti e le correzioni, giorno per giorno: ultimi 7, 30, 90 giorni o tutto, con filtro per tipo. Ogni movimento dice se è stato fatto dal sito o dalle API. Nella scheda di un prodotto c'è il suo storico. |
 | **Impostazioni** | Orario del riepilogo, avvisi per categoria, costi API del mese, download CSV, link alla guida delle API. |
 | **API** (`/api`) | Pagina che spiega come leggere e modificare la dispensa da altri programmi: vedi [§8.1](#81-api-per-altri-programmi). |
 
@@ -277,6 +278,7 @@ Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede s
 | Togliere un sinonimo sbagliato | Scheda prodotto → *🏷 Sinonimi* | Scheda prodotto → *Riconosciuto anche come* |
 | Segnare un consumo | «ho finito il latte», «ho buttato lo yogurt» | *Finito*, *Buttato*, *−1* |
 | Vedere la dispensa | `/scorte` (per categoria), `/ordine` (per scadenza), `/cerca mozzarella` | *Dispensa* |
+| Vedere cosa è entrato e uscito | `/storico`, `/storico 30`, `/storico latte`; scheda prodotto → *🕘 Storico* | *Storico*; scheda prodotto → *Storico* |
 | Vedere cosa scade | `/scadenze`, `/scadenze 14` | *Scadenze* |
 | Correggere quantità o data di un lotto | — | Scheda prodotto → *Modifica lotto* |
 | Preavviso per categoria | `/soglie latticini 5,2` | *Impostazioni* |
@@ -288,6 +290,10 @@ Bot e web condividono gli stessi dati: una modifica fatta da una parte si vede s
 Gli avvisi: ogni lotto viene notificato una sola volta per ciascuna soglia (es. `3,1` = 3 giorni prima e il giorno prima), più il giorno della scadenza e il giorno dopo. Il pulsante *⏰* nel riepilogo rimanda a domani. Se il server era spento all'orario del riepilogo, il messaggio arriva appena riparte.
 
 **`/ordine`** elenca ogni confezione (lotto) dalla scadenza più vicina alla più lontana, così vedi subito cosa consumare prima; quelle senza data sono in fondo. I pulsanti *📅 Per scadenza* e *📂 Per categoria* passano da `/scorte` a `/ordine` e viceversa.
+
+Sotto `/scorte` e `/ordine` c'è un solo pulsante **✏️ Modifica**: aprendolo compaiono, nello stesso messaggio, i pulsanti di tutti i prodotti (30 per pagina, con ◀️ ▶️). Tocca un prodotto per aprirne la scheda; *✖️ Chiudi* li richiude. Così la conversazione non si allunga.
+
+**Storico** (dalla versione 1.4): ogni aggiunta, consumo, scarto, correzione ed eliminazione viene registrata con data, ora e provenienza (Telegram, sito o API), anche se poi il prodotto viene eliminato. Al primo avvio della 1.4 l'app ricostruisce il passato dai dati che aveva già: gli acquisti e i consumi detti a Telegram con le quantità, le confezioni aggiunte o chiuse dal sito solo con la data. I consumi parziali fatti con *−1* prima della 1.4 non si possono recuperare. Le voci ricostruite sono segnate con **≈**.
 
 **Nomi:** il bot riusa i nomi dei prodotti già in dispensa solo se è lo stesso prodotto (plurale, sinonimo). Se vuoi essere sicuro del nome, scrivilo tra virgolette (`"…"` o `«…»`): viene usato così com'è e non viene mai collegato a un altro prodotto o a un sinonimo. Lo stesso vale per il nome scritto con *✏️ Nome* nella bozza.
 
@@ -303,6 +309,7 @@ In breve, l'indirizzo di base è `http://IP-DEL-SERVER:8080/api/v1`:
 | `GET /prodotti` | Prodotti con quantità, scadenza più vicina e lotti (`?ordine=scadenza`, `?q=latte`) |
 | `GET /lotti` | Lotti dal più vicino alla scadenza (`?entro_giorni=7`) |
 | `GET /scadenze?giorni=7` | Cosa scade entro N giorni, compresi gli scaduti |
+| `GET /storico?giorni=30` | Aggiunte, consumi, scarti e modifiche (`&tipo=buttato`, `&prodotto_id=12`) |
 | `POST /lotti` | Aggiunge: `{"nome": "mozzarella", "quantita": 2, "scadenza": "2026-12-24"}` |
 | `POST /prodotti/{id}/consuma` | Consuma dal lotto che scade prima |
 | `PATCH /lotti/{id}` | Corregge quantità, unità o scadenza |

@@ -308,6 +308,35 @@ Regole:
 - Due lotti attivi dello stesso prodotto con stessa scadenza e unità vengono uniti.
 - Un lotto con `quantity = 0` passa a `consumed`.
 
+**Storico (dalla 1.4, migrazione `0002`):**
+
+```sql
+CREATE TABLE movement (
+  id            INTEGER PRIMARY KEY,
+  at            DATETIME NOT NULL,             -- ora locale
+  kind          TEXT NOT NULL,                 -- aggiunto | consumato | buttato | modificato | eliminato
+  product_id    INTEGER REFERENCES product(id) ON DELETE SET NULL,
+  product_name  TEXT NOT NULL,                 -- nome al momento del movimento
+  batch_id      INTEGER REFERENCES batch(id) ON DELETE SET NULL,
+  quantity      REAL,                          -- quantità mossa; NULL se non nota
+  unit          TEXT,
+  expiry_date   DATE,
+  source        TEXT,                          -- telegram | web | api | NULL
+  note          TEXT,                          -- per "modificato": cosa è cambiato
+  reconstructed BOOLEAN NOT NULL DEFAULT 0
+);
+CREATE INDEX ix_movement_at ON movement(at);
+CREATE INDEX ix_movement_product_at ON movement(product_id, at);
+```
+
+- Registrato da `services/inventory.py` a ogni `add_batch` (anche unione), `decrement_batch`, `close_batch`, `update_batch` (note: scadenza, unità, quantità; quantità 0 = consumato), `rename_product` e `delete_product` (prima dell'eliminazione, con le quantità rimaste in nota). Prodotto e lotto eliminati lasciano il movimento con `product_id`/`batch_id` NULL.
+- Provenienza da un `ContextVar` (`history.source`): `@restricted` la imposta a `telegram`, un middleware ASGI del web a `web` o `api` (percorsi `/api/v1`).
+- **Ricostruzione del passato**, una sola volta all'avvio (`history.ensure_reconstructed`, flag `history_reconstructed` in `setting`):
+  1. ogni voce delle bozze `confirmed` → movimento `telegram` all'ora della bozza, con quantità; i consumi di prodotti sconosciuti sono saltati;
+  2. lotti senza `draft_id` → `aggiunto` alla data d'acquisto (ora 00:00, mostrata senza orario), quantità attuale se attivi, NULL se chiusi;
+  3. lotti chiusi → `consumato`/`buttato` a `closed_at` senza quantità, salvo che una bozza confermata dello stesso prodotto con consumo/scarto nelle 25 ore precedenti lo spieghi già.
+  I `−1` precedenti alla 1.4 non sono ricostruibili. I movimenti ricostruiti hanno `reconstructed = 1` e sono mostrati con «≈».
+
 ### 6.1 Categorie iniziali (seed)
 
 | Categoria | Icona | Soglie default | Scadenza stimata (giorni) |
@@ -411,9 +440,11 @@ Tastiera inline: una riga per voce `[n ✅] [n 🗑] [n ⏰]` (max 20 voci; oltr
 |---|---|
 | `/start` | Se il `chat_id` è autorizzato mostra l'aiuto; altrimenti non risponde e scrive il `chat_id` nei log (utile alla prima configurazione). |
 | `/aiuto` | Esempi d'uso e comandi. |
-| `/scorte` | Inventario raggruppato per categoria: nome, quantità totale, scadenza più vicina con badge 🟢🟡🔴⛔. Ogni prodotto è un pulsante che apre la scheda. In fondo `[📅 Per scadenza]` apre `/ordine`. |
-| `/ordine` | Ogni lotto attivo dalla scadenza più vicina alla più lontana (a parità di data per nome): `🔴 13/10/26 · Mozzarella · 2 pz`; lotti senza data in fondo sotto *Senza scadenza*. Un pulsante per prodotto apre la scheda; in fondo `[📂 Per categoria]` torna a `/scorte`. Callback `l:ord` / `l:cat` (nuovi messaggi). |
+| `/scorte` | Inventario raggruppato per categoria: nome, quantità totale, scadenza più vicina con badge 🟢🟡🔴⛔. Solo testo; in fondo all'ultimo messaggio `[✏️ Modifica] [📅 Per scadenza]`. |
+| `/ordine` | Ogni lotto attivo dalla scadenza più vicina alla più lontana (a parità di data per nome): `🔴 13/10/26 · Mozzarella · 2 pz`; lotti senza data in fondo sotto *Senza scadenza*. Solo testo; in fondo `[✏️ Modifica] [📂 Per categoria]`. Callback `l:ord` / `l:cat` (nuovi messaggi). |
+| `/storico [giorni]` | Movimenti degli ultimi N giorni (default 7, oggi compreso), raggruppati per giorno, dal più recente: `➕ 10:32 Mozzarella · aggiunto 2 pz · scad. 20/12/26 · sito`. Riepilogo dei conteggi in testa; massimo 300 righe, divise in più messaggi. `/storico latte`: tutto lo storico del prodotto trovato con la ricerca fuzzy. |
 | `/scadenze [giorni]` | Lotti in scadenza entro N giorni (default 7) più gli scaduti. |
+| *✏️ Modifica* | Sotto `/scorte` e `/ordine`: `l:pick:{vista}:{pagina}` sostituisce, nello stesso messaggio, i pulsanti con un pulsante per prodotto (badge + nome, stesso ordine della lista, 30 per pagina con `◀️ n/m ▶️`) e `[✖️ Chiudi]` (`l:close:{vista}`, ripristina i due pulsanti). Il pulsante di un prodotto (`p:open`) apre la scheda in un nuovo messaggio. |
 | `/cerca <testo>` | Prodotti corrispondenti (fuzzy) → scheda prodotto. |
 | `/annulla` | Annulla la bozza in corso. |
 | `/soglie` | Mostra soglie default e per categoria. |
@@ -465,6 +496,8 @@ b) 2 pz · 18/10 🟢
 
 Pulsanti per lotto: `[a −1] [a ✅ Finito] [a 🗑]`; pulsanti prodotto: `[📂 Categoria]` (lista categorie), `[⏱ Preavviso]` (scelte rapide: *eredita*, 1, 2, 3, 5, 7 giorni; oppure testo libero `3,1`), `[✏️ Rinomina]`.
 
+Ultima riga di pulsanti: `[🕘 Storico]` (`p:hist:{id}`: ultimi 15 movimenti nello stesso messaggio, con `[↩️ Indietro]`) ed eventualmente `[🏷 Sinonimi (n)]`.
+
 Se il prodotto ha sinonimi, la scheda mostra "Riconosciuto anche come: …" e il pulsante `[🏷 Sinonimi (n)]`, che elenca i sinonimi come `[❌ nome]` (`p:unal:{id}:{indice}` sull'elenco ordinato, ricalcolato a ogni pressione) più `[↩️ Indietro]`. Tolto l'ultimo, torna la scheda.
 
 ---
@@ -486,6 +519,7 @@ Indirizzo: `http://IP-DEL-SERVER:8080`. Nessuna autenticazione (vedi §12).
 | `/lotto/{id}/modifica` | POST | Quantità, unità, scadenza |
 | `/aggiungi` | GET/POST | Aggiunta manuale (`name`, `quantity`, `unit`, `expiry`, `category_id`, `another`) |
 | `/scadenze` | GET | `giorni` = 3, 7, 14, 30 |
+| `/storico` | GET | Movimenti per giorno: `giorni` = 7, 30, 90, 0 (tutto); `prodotto` (id); `tipo`. Massimo 500. Scheda *Storico* nella barra di navigazione; la scheda prodotto mostra gli ultimi 10 movimenti |
 | `/impostazioni` | GET | Orario, avvisi per categoria, costi, export |
 | `/impostazioni/orario`, `/impostazioni/soglie` | POST | Salvataggio (ripianificazione immediata del riepilogo) |
 | `/export.csv` | GET | Inventario attivo |
@@ -507,6 +541,7 @@ Sotto-applicazione FastAPI montata su `/api/v1` nello stesso processo (`app/web/
 | `/info` | GET | Versione, data, prodotti e lotti attivi, scaduti, da consumare subito |
 | `/categorie` | GET | Categorie con `id`, icona, preavviso, durata tipica |
 | `/scadenze?giorni=7` | GET | Lotti in scadenza entro N giorni, compresi gli scaduti |
+| `/storico` | GET | Movimenti dal più recente: `giorni` (30; 0 = tutto), `prodotto_id`, `tipo`, `limite` (200, max 1000). Campi: `quando`, `tipo`, `prodotto_id`, `prodotto`, `lotto_id`, `quantita`, `unita`, `scadenza`, `origine`, `nota`, `ricostruito` |
 | `/prodotti` | GET | Prodotti con lotti attivi; `q`, `categoria_id`, `tutti`, `ordine=nome\|scadenza\|categoria` |
 | `/prodotti/{id}` | GET, PATCH, DELETE | Dettaglio (lotti, sinonimi, preavviso); modifica `nome`, `categoria_id`, `preavviso` (`null` = categoria); eliminazione |
 | `/prodotti/{id}/consuma`, `/prodotti/{id}/butta` | POST | FEFO: `quantita` (1), `unita`, `scadenza` |

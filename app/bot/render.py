@@ -13,7 +13,7 @@ from telegram import InlineKeyboardButton as Btn
 from telegram import InlineKeyboardMarkup as Kb
 
 from app.db.models import Category, Draft, Product
-from app.services import inventory, notifier, settings_store
+from app.services import history, inventory, notifier, settings_store
 from app.services.dates import fmt_long, fmt_short, fmt_when, format_alert_days
 from app.services.drafts import ConfirmSummary
 from app.services.inventory import fmt_qty, fmt_totals
@@ -44,6 +44,8 @@ I sinonimi che ho imparato sono nella scheda del prodotto (🏷), dove puoi togl
 <b>Comandi</b>
 /scorte – cosa c'è in dispensa, per categoria
 /ordine – tutto in ordine di scadenza: cosa consumare prima
+  (sotto le liste, <b>✏️ Modifica</b> apre i pulsanti dei prodotti)
+/storico [giorni] – aggiunte e rimozioni (default 7); <code>/storico latte</code> per un prodotto
 /scadenze [giorni] – cosa scade a breve (default 7)
 /cerca testo – scheda di un prodotto
 /annulla – annulla la bozza in corso
@@ -246,8 +248,10 @@ def product_card(session: Session, product: Product, today: date) -> tuple[str, 
         Btn("⏱ Preavviso", callback_data=f"p:alert:{product.id}"),
         Btn("✏️ Rinomina", callback_data=f"p:ren:{product.id}"),
     ])
+    extra = [Btn("🕘 Storico", callback_data=f"p:hist:{product.id}")]
     if synonyms:
-        rows.append([Btn(f"🏷 Sinonimi ({len(synonyms)})", callback_data=f"p:syn:{product.id}")])
+        extra.append(Btn(f"🏷 Sinonimi ({len(synonyms)})", callback_data=f"p:syn:{product.id}"))
+    rows.append(extra)
     return "\n".join(lines), Kb(rows)
 
 
@@ -287,6 +291,7 @@ def alert_picker(product: Product) -> Kb:
 # ---------- elenchi ----------
 
 def stock_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]:
+    """Inventario per categoria. Solo testo: i pulsanti dei prodotti si aprono con ✏️ Modifica."""
     stocks = inventory.stock(session)
     if not stocks:
         return [("📭 La dispensa è vuota. Mandami un vocale con la spesa!", None)]
@@ -295,43 +300,31 @@ def stock_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]
     for s in sorted(stocks, key=lambda s: (s.product.category_id, s.product.display_name.lower())):
         by_cat.setdefault(s.product.category_id, []).append(s)
 
-    messages: list[tuple[str, Kb | None]] = []
+    texts: list[str] = []
     lines: list[str] = ["<b>📦 Dispensa</b>"]
-    buttons: list[Btn] = []
-
-    def flush():
-        if len(lines) > 1 or buttons:
-            messages.append(("\n".join(lines), _grid(buttons)))
-
     for cid, items in by_cat.items():
         cat = cats[cid]
         block = ["", f"{cat.icon} <b>{escape(cat.name)}</b>"]
-        block_buttons = []
         for s in items:
             th = inventory.effective_thresholds(session, s.product)
             badge = inventory.status_badge(s.nearest_expiry, th, today)
             block.append(f"{badge} {escape(s.product.display_name)} · {escape(fmt_totals(s.totals()))} · "
                          f"{fmt_short(s.nearest_expiry)}")
-            block_buttons.append(Btn(s.product.display_name[:30], callback_data=f"p:open:{s.product.id}"))
-        if len("\n".join(lines + block)) > MAX_MESSAGE or len(buttons) + len(block_buttons) > MAX_BUTTONS:
-            flush()
-            lines, buttons = [], []
-            block = block[1:]
+        if len("\n".join(lines + block)) > MAX_MESSAGE:
+            texts.append("\n".join(lines))
+            lines, block = [], block[1:]
         lines += block
-        buttons += block_buttons
-    flush()
-    return _with_last_row(messages, [Btn("📅 Per scadenza", callback_data="l:ord")])
+    texts.append("\n".join(lines))
+    return _with_list_buttons(texts, "cat")
 
 
 def order_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]:
-    """Tutti i lotti dal più vicino alla scadenza: cosa consumare prima."""
+    """Tutti i lotti dal più vicino alla scadenza: cosa consumare prima. Solo testo, come /scorte."""
     batches = inventory.batches_by_expiry(session)
     if not batches:
         return [("📭 La dispensa è vuota. Mandami un vocale con la spesa!", None)]
-    messages: list[tuple[str, Kb | None]] = []
+    texts: list[str] = []
     lines: list[str] = ["<b>📅 Dispensa per scadenza</b>", ""]
-    buttons: list[Btn] = []
-    seen: set[int] = set()
     undated_header = False
     for b in batches:
         name = escape(b.product.display_name)
@@ -344,24 +337,156 @@ def order_messages(session: Session, today: date) -> list[tuple[str, Kb | None]]
             badge = inventory.status_badge(b.expiry_date, inventory.effective_thresholds(session, b.product), today)
             stima = " (stimata)" if b.expiry_estimated else ""
             block = [f"{badge} {fmt_short(b.expiry_date)}{stima} · {name} · {qty}"]
-        new_button = b.product_id not in seen
-        if len("\n".join(lines + block)) > MAX_MESSAGE or (new_button and len(buttons) >= MAX_BUTTONS):
-            messages.append(("\n".join(lines), _grid(buttons)))
-            lines, buttons = [], []
-            block = [line for line in block if line]
+        if len("\n".join(lines + block)) > MAX_MESSAGE:
+            texts.append("\n".join(lines))
+            lines = [line for line in block if line]
+            continue
         lines += block
-        if new_button:
-            seen.add(b.product_id)
-            buttons.append(Btn(b.product.display_name[:30], callback_data=f"p:open:{b.product_id}"))
-    messages.append(("\n".join(lines), _grid(buttons)))
-    return _with_last_row(messages, [Btn("📂 Per categoria", callback_data="l:cat")])
+    texts.append("\n".join(lines))
+    return _with_list_buttons(texts, "ord")
 
 
-def _with_last_row(messages: list[tuple[str, Kb | None]], row: list[Btn]) -> list[tuple[str, Kb | None]]:
-    text, kb = messages[-1]
-    rows = [list(r) for r in kb.inline_keyboard] if kb else []
-    messages[-1] = (text, Kb([*rows, row]))
+LIST_SWITCH = {"cat": ("📅 Per scadenza", "l:ord"), "ord": ("📂 Per categoria", "l:cat")}
+PICK_PAGE = 30
+
+
+def list_buttons(view: str) -> Kb:
+    """Pulsanti in fondo a /scorte e /ordine: uno solo per i prodotti, più il cambio di vista."""
+    label, data = LIST_SWITCH[view]
+    return Kb([[Btn("✏️ Modifica", callback_data=f"l:pick:{view}:0"), Btn(label, callback_data=data)]])
+
+
+def _with_list_buttons(texts: list[str], view: str) -> list[tuple[str, Kb | None]]:
+    messages: list[tuple[str, Kb | None]] = [(t, None) for t in texts]
+    messages[-1] = (texts[-1], list_buttons(view))
     return messages
+
+
+def product_picker(session: Session, today: date, view: str, page: int) -> Kb:
+    """Tastiera con un pulsante per prodotto (stesso ordine della lista), a pagine da 30."""
+    stocks = inventory.stock(session)
+    if view == "ord":
+        stocks.sort(key=lambda s: (s.nearest_expiry is None, s.nearest_expiry or date.max,
+                                   s.product.display_name.lower()))
+    else:
+        stocks.sort(key=lambda s: (s.product.category_id, s.product.display_name.lower()))
+    pages = max(1, -(-len(stocks) // PICK_PAGE))
+    page = min(max(page, 0), pages - 1)
+    buttons = []
+    for s in stocks[page * PICK_PAGE:(page + 1) * PICK_PAGE]:
+        badge = inventory.status_badge(s.nearest_expiry, inventory.effective_thresholds(session, s.product), today)
+        buttons.append(Btn(f"{badge} {s.product.display_name[:28]}", callback_data=f"p:open:{s.product.id}"))
+    rows = [list(r) for r in _grid(buttons).inline_keyboard] if buttons else []
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(Btn("◀️", callback_data=f"l:pick:{view}:{page - 1}"))
+        nav.append(Btn(f"{page + 1}/{pages}", callback_data=f"l:pick:{view}:{page}"))
+        if page < pages - 1:
+            nav.append(Btn("▶️", callback_data=f"l:pick:{view}:{page + 1}"))
+        rows.append(nav)
+    rows.append([Btn("✖️ Chiudi", callback_data=f"l:close:{view}")])
+    return Kb(rows)
+
+
+# ---------- storico ----------
+
+MAX_HISTORY = 300
+CARD_HISTORY = 15
+RECONSTRUCTED_NOTE = ("<i>≈ ricostruito dai dati salvati prima della versione 1.4: "
+                      "orari e quantità possono mancare.</i>")
+
+
+def _day_label(d: date, today: date) -> str:
+    if d == today:
+        return "Oggi"
+    if (today - d).days == 1:
+        return "Ieri"
+    label = fmt_long(d)
+    return (label[:1].upper() + label[1:]) + (f" {d.year}" if d.year != today.year else "")
+
+
+def history_line(m, show_name: bool = True, show_date: bool = False) -> str:
+    """Una riga di storico: «➕ 10:32 Mozzarella · aggiunto 2 pz · scad. 20/12/26»."""
+    when = []
+    if show_date:
+        when.append(fmt_short(m.at.date()))
+    if history.time_known(m):
+        when.append(f"{m.at:%H:%M}")
+    head = ("≈ " if m.reconstructed else "") + history.KIND_ICON[m.kind]
+    if when:
+        head += " " + " ".join(when)
+    parts = [escape(history.name_of(m))] if show_name else []
+    parts.append(escape(history.describe(m)))
+    if m.source in (history.WEB, history.API):
+        parts.append(history.SOURCE_LABEL[m.source])
+    sep = " " if show_name else " · "
+    return head + sep + " · ".join(parts)
+
+
+def _summary(items) -> str:
+    c = history.counts(items)
+    bits = [f"{n} {history.KIND_PLURAL[k]}" for k, n in c.items() if n]
+    text = " · ".join(bits)
+    return text[:1].upper() + text[1:]
+
+
+def history_messages(session: Session, today: date, days: int | None,
+                     product: Product | None = None) -> list[str]:
+    """/storico: movimenti per giorno, dal più recente. Ritorna solo testi (nessun pulsante)."""
+    since = history.since_days(days, today)
+    items = history.movements(session, since=since, product_id=product.id if product else None,
+                              limit=MAX_HISTORY + 1)
+    truncated = len(items) > MAX_HISTORY
+    items = items[:MAX_HISTORY]
+    if product is not None:
+        title = f"🕘 <b>Storico di {escape(product.display_name)}</b>"
+    elif days == 1:
+        title = "🕘 <b>Storico di oggi</b>"
+    else:
+        title = f"🕘 <b>Storico · ultimi {days} giorni</b>"
+    if not items:
+        return [f"{title}\n\nNessun movimento" + ("." if product else " in questo periodo.")]
+    lines = [title, _summary(items)]
+    texts: list[str] = []
+    current_day = None
+    for m in items:
+        block = []
+        if m.at.date() != current_day:
+            current_day = m.at.date()
+            block += ["", f"<b>{_day_label(current_day, today)}</b>"]
+        block.append(history_line(m, show_name=product is None))
+        if len("\n".join(lines + block)) > MAX_MESSAGE:
+            texts.append("\n".join(lines))
+            lines = [line for line in block if line]
+            continue
+        lines += block
+    footer = []
+    if truncated:
+        footer.append(f"<i>Mostro gli ultimi {MAX_HISTORY} movimenti: per tutti apri lo Storico sul sito.</i>")
+    if any(m.reconstructed for m in items):
+        footer.append(RECONSTRUCTED_NOTE)
+    if footer:
+        if len("\n".join(lines + [""] + footer)) > MAX_MESSAGE:
+            texts.append("\n".join(lines))
+            lines = []
+        lines += ["", *footer]
+    texts.append("\n".join(lines))
+    return texts
+
+
+def product_history(session: Session, product: Product) -> tuple[str, Kb]:
+    """Ultimi movimenti nella scheda prodotto (stesso messaggio, con ↩️ Indietro)."""
+    items = history.movements(session, product_id=product.id, limit=CARD_HISTORY + 1)
+    lines = [f"🕘 <b>Storico di {escape(product.display_name)}</b>", ""]
+    if not items:
+        lines.append("<i>Nessun movimento.</i>")
+    lines += [history_line(m, show_name=False, show_date=True) for m in items[:CARD_HISTORY]]
+    if len(items) > CARD_HISTORY:
+        lines += ["", f"<i>Ultimi {CARD_HISTORY}. Tutto lo storico: /storico {escape(product.display_name)}</i>"]
+    if any(m.reconstructed for m in items[:CARD_HISTORY]):
+        lines += ["", RECONSTRUCTED_NOTE]
+    return _fit("\n".join(lines)), Kb([[Btn("↩️ Indietro", callback_data=f"p:show:{product.id}")]])
 
 
 def expiring_message(session: Session, today: date, days: int) -> tuple[str, Kb | None]:

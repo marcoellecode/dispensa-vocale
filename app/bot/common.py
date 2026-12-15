@@ -11,6 +11,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from app.config import get_settings
+from app.services import history
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,8 @@ def restricted(fn: Handler) -> Handler:
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await is_authorized(update, context):
             return
-        await fn(update, context)
+        with history.source(history.TELEGRAM):  # i movimenti registrati vengono da Telegram
+            await fn(update, context)
 
     return wrapper
 

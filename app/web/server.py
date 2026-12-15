@@ -26,7 +26,7 @@ from app import __version__, clock
 from app.ai.schemas import UNITS
 from app.db.models import Batch, Category, Product
 from app.db.session import session_scope
-from app.services import inventory, notifier, preferences, reports, settings_store
+from app.services import history, inventory, notifier, preferences, reports, settings_store
 from app.services.dates import MONTH_NAMES, fmt_long, format_alert_days
 from app.services.inventory import InventoryError, fmt_qty
 from app.services.reconcile import search_products
@@ -42,6 +42,9 @@ STATUS_BY_BADGE = {"⛔": "scaduto", "🔴": "urgente", "🟡": "presto", "🟢"
 STATUS_LABEL = {"scaduto": "Scaduto", "urgente": "Da consumare subito", "presto": "Scade presto",
                 "ok": "Va bene", "nodata": "Senza scadenza"}
 EXPIRING_RANGES = (3, 7, 14, 30)
+HISTORY_RANGES = ((7, "7 giorni"), (30, "30 giorni"), (90, "90 giorni"), (0, "Tutto"))
+HISTORY_LIMIT = 500
+PRODUCT_HISTORY = 10
 
 
 # ---------- filtri dei template ----------
@@ -128,6 +131,44 @@ def _parse_unit(text: str) -> str:
     return unit
 
 
+class SourceMiddleware:
+    """Segna i movimenti dello storico come fatti dal sito o dalle API."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        name = history.API if scope["path"].startswith(API_PREFIX) else history.WEB
+        with history.source(name):
+            await self.app(scope, receive, send)
+
+
+def history_row(m) -> dict:
+    return {
+        "movement": m,
+        "icon": history.KIND_ICON[m.kind],
+        "name": history.name_of(m),
+        "product_id": m.product_id,
+        "time": f"{m.at:%H:%M}" if history.time_known(m) else None,
+        "date": m.at.date(),
+        "text": history.describe(m),
+        "source": history.SOURCE_LABEL.get(m.source) if m.source in (history.WEB, history.API) else None,
+        "reconstructed": m.reconstructed,
+    }
+
+
+def day_label(d: date, today: date) -> str:
+    if d == today:
+        return "Oggi"
+    if (today - d).days == 1:
+        return "Ieri"
+    label = fmt_long(d)
+    return label[:1].upper() + label[1:] + (f" {d.year}" if d.year != today.year else "")
+
+
 # ---------- applicazione ----------
 
 def create_app(telegram_app: Any | None = None) -> FastAPI:
@@ -141,6 +182,7 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
     templates.env.globals["UNITS"] = UNITS
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     app.mount(API_PREFIX, create_api(), name="api")
+    app.add_middleware(SourceMiddleware)
 
     def render(request: Request, name: str, session: Session, **ctx) -> HTMLResponse:
         today = clock.today()
@@ -209,7 +251,10 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
                           totals=inventory.fmt_totals(inventory.ProductStock(p, batches).totals()),
                           thresholds=inventory.effective_thresholds(s, p),
                           threshold_source=inventory.threshold_source(p),
-                          categories=inventory.categories(s), synonyms=inventory.aliases(s, pid))
+                          categories=inventory.categories(s), synonyms=inventory.aliases(s, pid),
+                          history=[history_row(m) for m in history.movements(s, product_id=pid,
+                                                                             limit=PRODUCT_HISTORY + 1)],
+                          history_limit=PRODUCT_HISTORY)
 
     @app.post("/prodotto/{pid}/sinonimo/elimina")
     async def product_remove_alias(pid: int, alias: str = Form(...)):
@@ -373,6 +418,32 @@ def create_app(telegram_app: Any | None = None) -> FastAPI:
                     for b in notifier.upcoming(s, today, giorni)]
             return render(request, "expiring.html", s, active="expiring", rows=rows, giorni=giorni,
                           ranges=EXPIRING_RANGES)
+
+    # ----- storico -----
+
+    @app.get("/storico", response_class=HTMLResponse)
+    async def history_page(request: Request, giorni: int = 30, prodotto: int | None = None, tipo: str = ""):
+        today = clock.today()
+        giorni = max(0, min(giorni, 3650))
+        kind = tipo if tipo in history.KINDS else None
+        with session_scope() as s:
+            product = s.get(Product, prodotto) if prodotto is not None else None
+            items = history.movements(s, since=history.since_days(giorni, today),
+                                      product_id=product.id if product else None, kind=kind,
+                                      limit=HISTORY_LIMIT + 1)
+            truncated = len(items) > HISTORY_LIMIT
+            items = items[:HISTORY_LIMIT]
+            days: "OrderedDict[date, dict]" = OrderedDict()
+            for m in items:
+                d = m.at.date()
+                days.setdefault(d, {"label": day_label(d, today), "rows": []})["rows"].append(history_row(m))
+            counts = history.counts(items)
+            return render(request, "history.html", s, active="history", days=list(days.values()),
+                          giorni=giorni, ranges=HISTORY_RANGES, product=product, tipo=kind or "",
+                          kinds=[(k, history.KIND_PLURAL[k].capitalize()) for k in history.KINDS],
+                          counts=[(history.KIND_ICON[k], n, history.KIND_PLURAL[k]) for k, n in counts.items() if n],
+                          truncated=truncated, limit=HISTORY_LIMIT,
+                          reconstructed=any(m.reconstructed for m in items))
 
     # ----- impostazioni -----
 

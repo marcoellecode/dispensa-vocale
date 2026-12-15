@@ -27,7 +27,7 @@ from app.config import Settings, get_settings
 from app.db.seed import seed_categories
 from app.db.session import init_engine, run_migrations, session_scope
 from app.logging_setup import setup_logging
-from app.services import drafts
+from app.services import drafts, history
 from app.services.ingest import Pipeline
 
 log = logging.getLogger("app")
@@ -35,6 +35,7 @@ log = logging.getLogger("app")
 COMMANDS = [
     ("scorte", "Cosa c'è in dispensa, per categoria"),
     ("ordine", "Tutto in ordine di scadenza"),
+    ("storico", "Aggiunte e rimozioni (es. /storico 30)"),
     ("scadenze", "Cosa scade a breve (es. /scadenze 7)"),
     ("cerca", "Scheda di un prodotto (es. /cerca latte)"),
     ("annulla", "Annulla la bozza in corso"),
@@ -70,8 +71,11 @@ def prepare_database(settings: Settings) -> None:
     with session_scope() as s:
         added = seed_categories(s)
         interrupted = drafts.fail_interrupted(s)
+        rebuilt = history.ensure_reconstructed(s)
     if added:
         log.info("Categorie iniziali create: %d", added)
+    if rebuilt:
+        log.info("Storico ricostruito dai dati esistenti: %d movimenti", rebuilt)
     if interrupted:
         log.info("Bozze interrotte dal riavvio: %d", len(interrupted))
 
@@ -102,6 +106,7 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler(["aiuto", "help"], handlers.cmd_help))
     app.add_handler(CommandHandler("scorte", handlers.cmd_stock))
     app.add_handler(CommandHandler("ordine", handlers.cmd_order))
+    app.add_handler(CommandHandler("storico", handlers.cmd_history))
     app.add_handler(CommandHandler("scadenze", handlers.cmd_expiring))
     app.add_handler(CommandHandler("cerca", handlers.cmd_search))
     app.add_handler(CommandHandler("annulla", handlers.cmd_cancel))

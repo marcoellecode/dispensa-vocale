@@ -18,6 +18,21 @@
 </div>
 {%- endmacro %}
 
+{% macro history_list(rows, show_name, show_date) -%}
+<ul class="history">
+  {% for r in rows %}
+  <li class="h-{{ r.movement.kind }}">
+    <span class="h-icon" aria-hidden="true">{{ r.icon }}</span>
+    <span class="h-when">{% if r.reconstructed %}<abbr title="ricostruito">≈</abbr> {% endif %}{% if show_date %}{{ r.date | stamp }} {% endif %}{{ r.time or '' }}</span>
+    <span class="h-what">
+      {% if show_name %}{% if r.product_id %}<a href="/prodotto/{{ r.product_id }}">{{ r.name }}</a>{% else %}<b>{{ r.name }}</b>{% endif %} · {% endif %}{{ r.text }}
+      {% if r.source %}<small class="h-src">{{ r.source }}</small>{% endif %}
+    </span>
+  </li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+
 {% macro unit_select(name, selected) -%}
 <select name="{{ name }}" aria-label="Unità">
   {% for u in UNITS %}<option value="{{ u }}" {{ 'selected' if u == selected }}>{{ u }}</option>{% endfor %}

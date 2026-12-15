@@ -452,9 +452,18 @@ async def test_order_list_by_expiry(db, today, bot, ctx):
         "<b>Senza scadenza</b>",
         "⚪ Sale · 1 conf",
     ]
-    callbacks_ = last_markup_callbacks(reply["markup"])
-    assert callbacks_ == [f"p:open:{i}" for i in ids] + ["l:cat"]  # un pulsante per prodotto
+    # nessun pulsante per prodotto: solo ✏️ Modifica e il cambio di vista
+    assert last_markup_callbacks(reply["markup"]) == ["l:pick:ord:0", "l:cat"]
     assert_valid_html(reply["text"])
+
+    # ✏️ Modifica apre i prodotti nello stesso messaggio, nello stesso ordine della lista
+    q = await press(bot, ctx, "l:pick:ord:0")
+    labels = [b.text for row in q.edited[-1]["markup"].inline_keyboard for b in row]
+    assert labels == ["⛔ Panna", "🔴 Mozzarella", "🟢 Pasta", "⚪ Sale", "✖️ Chiudi"]
+    assert last_markup_callbacks(q.edited[-1]["markup"]) == [f"p:open:{i}" for i in ids] + ["l:close:ord"]
+    q = await press(bot, ctx, "l:close:ord", message=q.message)
+    assert last_markup_callbacks(q.edited[-1]["markup"]) == ["l:pick:ord:0", "l:cat"]
+    assert len(bot.sent) == 1 and len(msg.replies) == 1  # solo la lista: la conversazione non si allunga
 
     # da /ordine a /scorte e ritorno, con i pulsanti in fondo
     q = await press(bot, ctx, "l:cat")
@@ -478,10 +487,23 @@ async def test_order_list_empty_and_long(db, today, bot, ctx):
     assert len(msg.replies) > 1
     shown = sum(r["text"].count("Prodotto numero") for r in msg.replies)
     assert shown == 150
-    for r in msg.replies:
+    for r in msg.replies[:-1]:
         assert_valid_html(r["text"])
-        assert sum(len(row) for row in r["markup"].inline_keyboard) <= 100
-    assert last_markup_callbacks(msg.replies[-1]["markup"])[-1] == "l:cat"
+        assert r["markup"] is None
+    assert last_markup_callbacks(msg.replies[-1]["markup"]) == ["l:pick:ord:0", "l:cat"]
+
+    # 150 prodotti: pulsanti a pagine da 30, con ◀️ ▶️
+    q = await press(bot, ctx, "l:pick:ord:0")
+    kb = q.edited[-1]["markup"].inline_keyboard
+    assert sum(len(r) for r in kb[:-2]) == 30
+    assert [b.callback_data for b in kb[-2]] == ["l:pick:ord:0", "l:pick:ord:1"] and kb[-2][0].text == "1/5"
+    q = await press(bot, ctx, "l:pick:ord:4", message=q.message)
+    kb = q.edited[-1]["markup"].inline_keyboard
+    assert [b.text for b in kb[-2]] == ["◀️", "5/5"]
+    assert kb[0][0].text == "🟢 Prodotto numero 120 con un n"  # nome tagliato a 28 caratteri
+    assert sum(len(r) for r in kb) <= 100
+    q = await press(bot, ctx, "l:pick:ord:99", message=q.message)  # pagina oltre la fine: l'ultima
+    assert q.edited[-1]["markup"].inline_keyboard[-2][-1].text == "5/5"
 
 
 # ---------- nomi personalizzati e sinonimi ----------
@@ -714,7 +736,9 @@ async def test_commands_and_product_card(db, today, bot, ctx, monkeypatch):
     assert "🟢 Pasta · 1 pz" in text
     with session_scope() as s:
         pid = s.query(Product).filter_by(name="mozzarella").one().id
-    assert f"p:open:{pid}" in last_markup_callbacks(msg.replies[-1]["markup"])
+    assert last_markup_callbacks(msg.replies[-1]["markup"]) == ["l:pick:cat:0", "l:ord"]
+    q = await press(bot, ctx, "l:pick:cat:0")
+    assert f"p:open:{pid}" in last_markup_callbacks(q.edited[-1]["markup"])
 
     msg = FakeMessage(bot, CHAT, text="/scadenze")
     await handlers.cmd_expiring(make_update(CHAT, message=msg), ctx)

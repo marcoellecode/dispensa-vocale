@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import stamp_date, lot_actions, unit_select %}
+{% from "_macros.html" import stamp_date, lot_actions, unit_select, history_list %}
 {% block title %}{{ product.display_name }} · Dispensa{% endblock %}
 {% block content %}
 <a class="back" href="/?cat={{ product.category_id }}">{{ product.category.icon }} {{ product.category.name }}</a>
@@ -64,6 +64,16 @@
     </fieldset>
     <button class="btn primary wide">Salva prodotto</button>
   </form>
+</section>
+
+<section class="panel">
+  <h2>Storico</h2>
+  {% if history %}
+  {{ history_list(history[:history_limit], false, true) }}
+  <a class="btn" href="/storico?giorni=0&prodotto={{ product.id }}">{{ 'Tutto lo storico' if history | length > history_limit else 'Apri nello Storico' }}</a>
+  {% else %}
+  <p class="muted">Nessun movimento.</p>
+  {% endif %}
 </section>
 
 {% if synonyms %}

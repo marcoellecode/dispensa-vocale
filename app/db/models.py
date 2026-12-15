@@ -116,6 +116,35 @@ class Batch(Base):
     product: Mapped[Product] = relationship(back_populates="batches")
 
 
+class Movement(Base):
+    """Storico: ogni aggiunta, consumo, scarto, correzione o eliminazione (dalla 1.4).
+
+    Nome del prodotto copiato al momento del movimento, così lo storico resta leggibile
+    anche dopo un'eliminazione (prodotto e lotto diventano NULL).
+    """
+
+    __tablename__ = "movement"
+    __table_args__ = (
+        Index("ix_movement_at", "at"),
+        Index("ix_movement_product_at", "product_id", "at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("product.id", ondelete="SET NULL"))
+    product_name: Mapped[str] = mapped_column(String, nullable=False)
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("batch.id", ondelete="SET NULL"))
+    quantity: Mapped[float | None] = mapped_column(Float)
+    unit: Mapped[str | None] = mapped_column(String)
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    source: Mapped[str | None] = mapped_column(String)
+    note: Mapped[str | None] = mapped_column(Text)
+    reconstructed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0", default=False)
+
+    product: Mapped[Product | None] = relationship()
+
+
 class NotificationLog(Base):
     __tablename__ = "notification_log"
 

@@ -43,6 +43,11 @@ Home Assistant, uno script. Si scambiano dati in formato JSON.</p>
     <li><code><b>GET</b> /info</code><span>Riepilogo: versione, data di oggi, quanti prodotti e lotti, quanti scaduti.</span></li>
     <li><code><b>GET</b> /scadenze?giorni=7</code><span>Lotti che scadono entro N giorni, compresi quelli già scaduti.</span></li>
     <li><code><b>GET</b> /categorie</code><span>Categorie con il loro <code>id</code>, preavviso e durata tipica.</span></li>
+    <li><code><b>GET</b> /storico</code><span>Aggiunte, consumi, scarti, modifiche ed eliminazioni, dal più recente.
+      Filtri facoltativi: <code>giorni</code> (30; <code>0</code> = tutto), <code>prodotto_id</code>,
+      <code>tipo=aggiunto|consumato|buttato|modificato|eliminato</code>, <code>limite</code> (200).
+      Ogni voce dice anche da dove arriva (<code>origine</code>: <code>telegram</code>, <code>web</code>, <code>api</code>)
+      e se è <code>ricostruito</code> dai dati precedenti alla versione 1.4 (orario e quantità possono mancare).</span></li>
   </ul>
 
   <h3>Prodotti</h3>
@@ -92,6 +97,9 @@ Home Assistant, uno script. Si scambiano dati in formato JSON.</p>
   <pre class="code"><code>curl -X POST "{{ base }}/prodotti/12/consuma" \
   -H "Content-Type: application/json" \
   -d '{"quantita": 1}'</code></pre>
+
+  <h3>Cosa ho buttato nell'ultimo mese</h3>
+  <pre class="code"><code>curl "{{ base }}/storico?giorni=30&amp;tipo=buttato"</code></pre>
 
   <h3>Correggere la scadenza di un lotto</h3>
   <pre class="code"><code>curl -X PATCH "{{ base }}/lotti/34" \

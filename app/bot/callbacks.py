@@ -253,6 +253,12 @@ async def _product(update: Update, context: ContextTypes.DEFAULT_TYPE, parts: li
             await query.message.reply_text(f"✏️ Scrivi il nuovo nome per <b>{escape(product.display_name)}</b>.")
             return
 
+        if action == "hist":
+            text, kb = render.product_history(s, product)
+            await _safe_answer(query)
+            await query.edit_message_text(text, reply_markup=kb)
+            return
+
         if action == "syn":
             text, kb = render.synonym_picker(product, inventory.aliases(s, pid))
             await _safe_answer(query)
@@ -281,8 +287,26 @@ async def _product(update: Update, context: ContextTypes.DEFAULT_TYPE, parts: li
 # ---------- elenchi ----------
 
 async def _lists(update: Update, parts: list[str]) -> None:
-    """Passa da /scorte (per categoria) a /ordine (per scadenza) e viceversa, in nuovi messaggi."""
+    """Elenchi /scorte e /ordine.
+
+    l:ord / l:cat: l'altra vista, in nuovi messaggi.
+    l:pick:{vista}:{pagina}: nello stesso messaggio, i pulsanti dei prodotti; l:close:{vista} li richiude.
+    """
     query = update.callback_query
+    if parts[1] in ("pick", "close"):
+        view = parts[2] if len(parts) > 2 and parts[2] in render.LIST_SWITCH else "cat"
+        if parts[1] == "pick":
+            with session_scope() as s:
+                kb = render.product_picker(s, clock.today(), view, int(parts[3]) if len(parts) > 3 else 0)
+        else:
+            kb = render.list_buttons(view)
+        await _safe_answer(query)
+        try:
+            await query.edit_message_reply_markup(kb)
+        except BadRequest as exc:  # stessa pagina premuta di nuovo
+            if "not modified" not in str(exc).lower():
+                raise
+        return
     with session_scope() as s:
         if parts[1] == "ord":
             messages = render.order_messages(s, clock.today())

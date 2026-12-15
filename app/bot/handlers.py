@@ -157,6 +157,26 @@ async def cmd_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 @restricted
+async def cmd_history(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/storico, /storico 30 (giorni) oppure /storico latte (tutto lo storico di un prodotto)."""
+    args = context.args or []
+    today = clock.today()
+    with session_scope() as s:
+        if not args:
+            texts = render.history_messages(s, today, 7)
+        elif len(args) == 1 and args[0].isdigit():
+            texts = render.history_messages(s, today, max(1, min(int(args[0]), 3650)))
+        else:
+            found = search_products(s, " ".join(args), limit=1)
+            if not found:
+                texts = [f"🔍 Nessun prodotto trovato per «{escape(' '.join(args))}»."]
+            else:
+                texts = render.history_messages(s, today, None, product=found[0][0])
+    for text in texts:
+        await update.effective_message.reply_text(text)
+
+
+@restricted
 async def cmd_expiring(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     days = 7
     if context.args:
